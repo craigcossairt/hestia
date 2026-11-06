@@ -1,10 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { Mic, Search, X } from "lucide-react";
 import { Chip, Body } from "@/components/ds";
 import { RecipeCard } from "./recipe-card";
 import { cn } from "@/lib/utils";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import type { LibrarySearch } from "@/lib/recipes/library-search";
 
 type AttrFilterId = "under-30min" | "high-protein" | "vegetarian" | "pantry-ready";
 type MealTypeId = "breakfast" | "lunch" | "dinner" | "dessert" | "snack" | "beverage";
@@ -14,7 +17,7 @@ const ATTR_FILTERS: Array<{ id: AttrFilterId; label: string }> = [
   { id: "under-30min", label: "Under 30 min" },
   { id: "high-protein", label: "High protein" },
   { id: "vegetarian", label: "Vegetarian" },
-  { id: "pantry-ready", label: "In stock" },
+  { id: "pantry-ready", label: "Mostly in stock" },
 ];
 
 const MEAL_TYPES: Array<{ id: MealTypeId; label: string }> = [
@@ -50,116 +53,57 @@ interface LibraryControlsProps {
   recipes: RecipeRow[];
   saved: Set<string>;
   ratings: Map<string, number>;
-  pantryNames: string[];
   emptyMessage: string;
-  // Used to identify which user owns each recipe — drives the Manual /
-  // AI / URL / Seed source filter.
-  currentUserId?: string | null;
+  search: LibrarySearch;
+  total: number;
+  page: number;
+  pageSize: number;
 }
 
-function recipeSource(r: RecipeRow, currentUserId: string | null): SourceId {
-  if (r.owner_id == null) return "seed";
-  if ((r.tags ?? []).map((t) => t.toLowerCase()).includes("auto-generated"))
-    return "ai";
-  if (r.source_url) return "url";
-  // owner_id matches current user, no auto-gen tag, no source_url → manual.
-  if (currentUserId && r.owner_id === currentUserId) return "manual";
-  // Owned by someone else (shouldn't happen given RLS, but bucket sanely).
-  return "manual";
-}
+export function LibraryControls({ recipes, saved, ratings, emptyMessage, search, total, page, pageSize }: LibraryControlsProps) {
+  const router = useRouter();
+  const params = useSearchParams();
+  const [query, setQuery] = useState(search.q);
+  const [pending, startTransition] = useTransition();
+  const filters = new Set(search.filters);
+  const mealTypes = new Set(search.meals);
+  const sources = new Set(search.sources);
+  const filtered = recipes;
 
-export function LibraryControls({
-  recipes,
-  saved,
-  ratings,
-  pantryNames,
-  emptyMessage,
-  currentUserId = null,
-}: LibraryControlsProps) {
-  const [query, setQuery] = useState("");
-  const [filters, setFilters] = useState<Set<AttrFilterId>>(new Set());
-  const [mealTypes, setMealTypes] = useState<Set<MealTypeId>>(new Set());
-  const [sources, setSources] = useState<Set<SourceId>>(new Set());
-  const pantrySet = useMemo(
-    () => new Set(pantryNames.map((n) => n.toLowerCase())),
-    [pantryNames],
-  );
-
-  function toggle(id: AttrFilterId) {
-    setFilters((cur) => {
-      const next = new Set(cur);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  function update(key: string, value: string) {
+    const next = new URLSearchParams(params.toString());
+    if (value) next.set(key, value); else next.delete(key);
+    next.delete("page");
+    startTransition(() => router.push(`/recipes?${next}`, { scroll: false }));
   }
-
-  function toggleMealType(id: MealTypeId) {
-    setMealTypes((cur) => {
-      const next = new Set(cur);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  function toggleChoice(key: string, selected: Set<string>, value: string) {
+    const next = new Set(selected);
+    if (next.has(value)) next.delete(value); else next.add(value);
+    update(key, [...next].join(","));
   }
-
-  function toggleSource(id: SourceId) {
-    setSources((cur) => {
-      const next = new Set(cur);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  const toggle = (id: AttrFilterId) => toggleChoice("filter", filters, id);
+  const toggleMealType = (id: MealTypeId) => toggleChoice("meal", mealTypes, id);
+  const toggleSource = (id: SourceId) => toggleChoice("source", sources, id);
+  function pageHref(nextPage: number) {
+    const next = new URLSearchParams(params.toString());
+    next.set("page", String(nextPage));
+    return `/recipes?${next}`;
   }
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return recipes.filter((r) => {
-      if (q) {
-        const haystack = `${r.name} ${(r.tags ?? []).join(" ")}`.toLowerCase();
-        if (!haystack.includes(q)) return false;
-      }
-      if (mealTypes.size > 0) {
-        const tagSet = new Set((r.tags ?? []).map((t) => t.toLowerCase()));
-        let matched = false;
-        for (const mt of mealTypes) {
-          if (tagSet.has(mt)) {
-            matched = true;
-            break;
-          }
-        }
-        if (!matched) return false;
-      }
-      if (sources.size > 0 && !sources.has(recipeSource(r, currentUserId))) {
-        return false;
-      }
-      if (filters.has("under-30min") && (r.time_min ?? 999) > 30) return false;
-      if (filters.has("high-protein") && (r.protein ?? 0) < 25) return false;
-      if (
-        filters.has("vegetarian") &&
-        !(r.tags ?? []).some((t) => /vegetarian|vegan/i.test(t))
-      ) {
-        return false;
-      }
-      if (filters.has("pantry-ready")) {
-        const ing = r.ingredients_json ?? [];
-        if (ing.length === 0) return false;
-        const have = ing.filter((i) =>
-          pantrySet.has(i.name.toLowerCase()),
-        ).length;
-        if (have / ing.length < 0.7) return false;
-      }
-      return true;
-    });
-  }, [recipes, query, filters, mealTypes, sources, pantrySet, currentUserId]);
-
   const totalFilters = filters.size + mealTypes.size + sources.size;
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex items-center gap-2">
+      <form className="flex items-center gap-2" onSubmit={(event) => { event.preventDefault(); update("q", query); }}>
         <SearchInput value={query} onChange={setQuery} />
-      </div>
+        <button type="submit" disabled={pending} className="rounded-thumb bg-ink text-paper px-4 py-3">Search</button>
+      </form>
+      {search.ingredient && <Chip interactive onClick={() => update("ingredient", "")}>Using {search.ingredient} ? Clear</Chip>}
+      <label className="flex items-center gap-2 text-sm">Sort
+        <select value={search.sort} onChange={(event) => update("sort", event.target.value)} className="rounded-thumb border border-ink-l p-2 bg-card">
+          <option value="newest">Newest</option><option value="name">Name</option><option value="rating">Highest rated</option>
+        </select>
+      </label>
+      <p role="status" className="text-sm text-ink-2">{pending ? "Searching your library..." : `${total} matching recipes`}</p>
 
       <div className="flex flex-wrap gap-2 items-center">
         <span className="font-mono text-[10px] uppercase tracking-wider text-ink-3 mr-1">
@@ -171,6 +115,7 @@ export function LibraryControls({
             variant={mealTypes.has(m.id) ? "fill" : "default"}
             interactive
             onClick={() => toggleMealType(m.id)}
+            aria-pressed={mealTypes.has(m.id)}
           >
             {m.label}
           </Chip>
@@ -187,6 +132,7 @@ export function LibraryControls({
             variant={filters.has(f.id) ? "fill" : "default"}
             interactive
             onClick={() => toggle(f.id)}
+            aria-pressed={filters.has(f.id)}
           >
             {f.label}
           </Chip>
@@ -203,6 +149,7 @@ export function LibraryControls({
             variant={sources.has(s.id) ? "fill" : "default"}
             interactive
             onClick={() => toggleSource(s.id)}
+            aria-pressed={sources.has(s.id)}
           >
             {s.label}
           </Chip>
@@ -212,9 +159,9 @@ export function LibraryControls({
             variant="dim"
             interactive
             onClick={() => {
-              setFilters(new Set());
-              setMealTypes(new Set());
-              setSources(new Set());
+              const next = new URLSearchParams(params.toString());
+              for (const key of ["filter", "meal", "source", "page"]) next.delete(key);
+              startTransition(() => router.push(`/recipes?${next}`, { scroll: false }));
             }}
           >
             Clear ×
@@ -247,6 +194,11 @@ export function LibraryControls({
           ))}
         </div>
       )}
+      {total > pageSize && <nav aria-label="Recipe pages" className="flex items-center justify-between gap-4">
+        {page > 1 ? <Link href={pageHref(page - 1)} className="underline">Previous</Link> : <span />}
+        <span>Page {page} of {Math.ceil(total / pageSize)}</span>
+        {page * pageSize < total ? <Link href={pageHref(page + 1)} className="underline">Next</Link> : <span />}
+      </nav>}
     </div>
   );
 }
@@ -321,6 +273,7 @@ function SearchInput({
         type="text"
         value={value}
         onChange={(e) => onChange(e.target.value)}
+        aria-label="Search your entire recipe library"
         placeholder="Search recipes…"
         className="flex-1 pl-9 pr-20 py-3 rounded-thumb border border-ink-l bg-card text-ink font-sans text-[14px] outline-none focus:border-accent"
       />

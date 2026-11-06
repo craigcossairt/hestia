@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useTransition } from "react";
 import { ShoppingCart, ExternalLink, Check } from "lucide-react";
+import { useGroceryPrices } from "./price-provider";
 import { Btn, Body } from "@/components/ds";
 import { sendToKrogerCart } from "@/app/(app)/shop/actions";
 import {
@@ -28,13 +29,16 @@ interface SendToCartProps {
   // Smith's shopper opens smithsfoodanddrug.com/cart instead of
   // kroger.com/cart (which routes to a default Texas store).
   chain: string | null;
+  oauthStatus?: string;
+  oauthReason?: string;
 }
 
 // /shop button that pushes the list to the user's Kroger cart. First
 // click for an unconnected user redirects through the OAuth flow;
 // after coming back successfully, the Phase 1 connection-state prop
 // flips to true and the second click actually sends.
-export function SendToCart({ lines, isConnected, chain }: SendToCartProps) {
+export function SendToCart({ lines, isConnected, chain, oauthStatus, oauthReason }: SendToCartProps) {
+  const { loading: pricing } = useGroceryPrices();
   const cartHref = bannerCartUrl(chain);
   const cartHost = bannerDisplayHost(chain);
   const [pending, start] = useTransition();
@@ -42,32 +46,17 @@ export function SendToCart({ lines, isConnected, chain }: SendToCartProps) {
     | { kind: "idle" }
     | { kind: "ok"; added: number; total: number }
     | { kind: "error"; message: string }
-  >({ kind: "idle" });
+  >(() => oauthStatus === "connected" ? { kind: "ok", added: 0, total: 0 }
+    : oauthStatus === "error" ? { kind: "error", message: oauthReason === "access_denied" ? "You declined the Kroger connection." : "Kroger sign-in failed. Please reconnect." }
+    : { kind: "idle" });
 
-  // Surface the OAuth callback's status banner. /api/kroger/oauth/callback
-  // redirects back here with ?kroger=connected or ?kroger=error&reason=...
-  // — display it briefly then strip the params from the URL so a refresh
-  // doesn't keep showing the message. Read window.location directly to
-  // avoid Next 16's Suspense requirement on useSearchParams in a child
-  // of a dynamic server component.
+  // The server initializes the callback banner; strip its URL markers after
+  // hydration without a timer that could clear a later send error.
   useEffect(() => {
     if (typeof window === "undefined") return;
     const url = new URL(window.location.href);
     const flag = url.searchParams.get("kroger");
     if (!flag) return;
-    if (flag === "connected") {
-      setStatus({ kind: "ok", added: 0, total: 0 });
-      setTimeout(() => setStatus({ kind: "idle" }), 4000);
-    } else if (flag === "error") {
-      const reason = url.searchParams.get("reason") || "unknown";
-      setStatus({
-        kind: "error",
-        message:
-          reason === "access_denied"
-            ? "You declined the Kroger connection."
-            : `Kroger sign-in failed (${reason}).`,
-      });
-    }
     url.searchParams.delete("kroger");
     url.searchParams.delete("reason");
     const cleaned = url.pathname + (url.search ? url.search : "");
@@ -78,6 +67,7 @@ export function SendToCart({ lines, isConnected, chain }: SendToCartProps) {
     if (!isConnected) {
       // Kick off the OAuth dance. Server sets cookies + redirects to
       // Kroger; callback returns the user to /shop with ?kroger=connected.
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- OAuth requires a document navigation through this API redirect to Kroger.
       window.location.href = `/api/kroger/oauth/start?return=${encodeURIComponent("/shop")}`;
       return;
     }
@@ -90,6 +80,7 @@ export function SendToCart({ lines, isConnected, chain }: SendToCartProps) {
       }
       if ("needsAuth" in r && r.needsAuth) {
         // Token expired between page load and click — restart auth.
+        // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- OAuth requires a document navigation through this API redirect to Kroger.
         window.location.href = `/api/kroger/oauth/start?return=${encodeURIComponent("/shop")}`;
         return;
       }
@@ -106,11 +97,11 @@ export function SendToCart({ lines, isConnected, chain }: SendToCartProps) {
         variant={isConnected ? "primary" : "outline"}
         size="sm"
         onClick={send}
-        disabled={pending || lines.length === 0}
+        disabled={pending || pricing || lines.length === 0}
       >
         <span className="inline-flex items-center gap-1.5">
           <ShoppingCart size={14} />
-          {pending
+          {pricing ? "Finding products..." : pending
             ? "Sending…"
             : isConnected
               ? "Send to Kroger Cart"

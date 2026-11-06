@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { LogOut } from "lucide-react";
-import { signOut } from "@/app/(auth)/login/actions";
+import { LogoutForm } from "@/components/shell/logout-form";
 import { cn } from "@/lib/utils";
 
 interface UserMenuProps {
@@ -64,7 +64,7 @@ export function UserMenu({ name, email, collapsed }: UserMenuProps) {
           </div>
         ) : null}
       </Link>
-      <form action={signOut}>
+      <LogoutForm>
         <button
           type="submit"
           title="Sign out"
@@ -76,7 +76,7 @@ export function UserMenu({ name, email, collapsed }: UserMenuProps) {
         >
           <LogOut size={15} strokeWidth={1.5} />
         </button>
-      </form>
+      </LogoutForm>
     </div>
   );
 }

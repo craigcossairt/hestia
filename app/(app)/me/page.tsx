@@ -1,7 +1,8 @@
+import { HouseholdPreferences } from "@/components/me/household-preferences";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { H, Body, Btn, Label, Card, Mono } from "@/components/ds";
-import { signOut } from "@/app/(auth)/login/actions";
+import { LogoutForm } from "@/components/shell/logout-form";
 import { createClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { ProfileSection } from "@/components/me/profile-section";
 import { DietSection } from "@/components/me/diet-section";
@@ -22,7 +23,7 @@ export default async function MePage() {
   const { data: profile } = await supabase
     .from("profiles")
     .select(
-      "name, sex, age, height_cm, weight_kg, activity, goal, kcal_target, protein_target, carbs_target, fat_target, dietary_restrictions, allergies, disliked_foods, medical_conditions, schedule_json, accent_preset, dark_mode, auto_decrement_pantry, onboarded_at, preferred_kroger_location_id, preferred_kroger_location_name, preferred_kroger_zip, kroger_user_id, kroger_access_token, never_shop_items",
+      "name, sex, age, height_cm, weight_kg, activity, goal, kcal_target, protein_target, carbs_target, fat_target, dietary_restrictions, allergies, disliked_foods, medical_conditions, schedule_json, accent_preset, dark_mode, auto_decrement_pantry, onboarded_at, preferred_kroger_location_id, preferred_kroger_location_name, preferred_kroger_zip, kroger_user_id, kroger_access_token, never_shop_items, timezone, nutrition_tracking",
     )
     .eq("id", user.id)
     .maybeSingle();
@@ -71,6 +72,8 @@ export default async function MePage() {
           .
         </Body>
       </header>
+
+      <HouseholdPreferences timeZone={profile.timezone ?? "UTC"} nutritionTracking={profile.nutrition_tracking !== false} />
 
       <ProfileSection
         profile={{
@@ -151,11 +154,11 @@ export default async function MePage() {
         <Body size="sm">
           Signed in as <Mono className="text-ink">{user.email}</Mono>.
         </Body>
-        <form action={signOut}>
+        <LogoutForm>
           <Btn variant="outline" type="submit">
             sign out
           </Btn>
-        </form>
+        </LogoutForm>
       </Card>
     </div>
   );

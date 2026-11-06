@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    "design_handoff_meal_planner/**",
+    "supabase/.temp/**",
   ]),
 ]);
 

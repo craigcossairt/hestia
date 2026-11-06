@@ -2,7 +2,7 @@
 // 7-day meal plan generator — single-recipe variant) in the source thread.
 
 import { z } from "zod";
-import { withBaseSystem } from "./system";
+import { withBaseSystem, nutritionModeInstruction } from "./system";
 
 export const RecipeSchema = z.object({
   name: z.string().describe("A concise recipe name, sentence case, no fluff."),
@@ -125,11 +125,12 @@ export interface FamilyMemberForRecipe {
 }
 
 export function generateRecipePrompt(args: {
+  nutrition_tracking?: boolean;
   prompt: string;
   dietary_restrictions: string[];
   pantry_hints: string[];
-  goal?: string;
-  protein_target?: number;
+  goal?: string | null;
+  protein_target?: number | null;
   // Hard rules — never violate. Aggregated across user + household.
   allergies?: string[];
   // Soft preferences — avoid when possible.
@@ -178,6 +179,7 @@ export function generateRecipePrompt(args: {
     : "";
   return withBaseSystem(`Generate ONE recipe that matches the user's request.
 The recipe must be:
+${nutritionModeInstruction(args.nutrition_tracking)}
 
 - Realistic, written in plain prose, no marketing fluff.
 - Tight ingredient list, ${dietary_restrictions.length ? "respecting these dietary preferences: " + dietary_restrictions.join(", ") + "." : "with no specific dietary preferences set."}

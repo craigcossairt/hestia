@@ -1,14 +1,15 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { createClient } from "@/lib/supabase/client";
 import { H, Body, Btn, Card, Chip } from "@/components/ds";
 import { OptionCard } from "@/components/onboarding/option-card";
 import { StepDots } from "@/components/onboarding/step-dots";
 import { submitOnboarding, type OnboardSubmission } from "./actions";
 import type { Activity, Goal, Sex } from "@/lib/types/database";
-import { ftInToCm, lbToKg } from "@/lib/units";
-
-const TOTAL_STEPS = 6;
+import { ftInToCm, lbToKg, cmToFtIn, kgToLb } from "@/lib/units";
+import { onboardingDraftSchema } from "@/lib/onboarding";
 
 const GOALS: { id: Goal; label: string; description: string }[] = [
   { id: "lose", label: "Lose weight", description: "Sustainable deficit, ~1 lb / week." },
@@ -40,6 +41,12 @@ const DIET_TAGS = [
 ];
 
 interface FormState {
+  timezone: string;
+  nutrition_tracking: boolean;
+  units: "us" | "metric";
+  height_cm: number | "";
+  weight_kg: number | "";
+  allergies: string;
   name: string;
   goal: Goal | null;
   sex: Sex | null;
@@ -53,23 +60,93 @@ interface FormState {
 }
 
 const initial: FormState = {
+  timezone: "",
+  nutrition_tracking: false,
+  units: "us",
+  height_cm: "",
+  weight_kg: "",
+  allergies: "",
   name: "",
   goal: null,
   sex: null,
   age: "",
-  height_ft: 5,
-  height_in: 10,
-  weight_lb: 165,
+  height_ft: "",
+  height_in: 0,
+  weight_lb: "",
   activity: null,
   dietary_restrictions: [],
   schedule: { breakfast: "08:00", lunch: "12:30", dinner: "19:00" },
 };
 
 export default function OnboardPage() {
+  const router = useRouter();
   const [step, setStep] = useState(0);
   const [form, setForm] = useState<FormState>(initial);
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
+  const [draftKey, setDraftKey] = useState<string | null>(null);
+  const [restored, setRestored] = useState(false);
+  const [initializing, setInitializing] = useState(true);
+  const tracking = form.nutrition_tracking;
+  const visibleSteps = tracking ? [0, 1, 2, 3, 4, 5] : [0, 4, 5];
+
+  useEffect(() => {
+    let active = true;
+    const supabase = createClient();
+    supabase.auth.getUser().then(async ({ data }) => {
+      if (!active) return;
+      if (!data.user) { setError("Sign in again to continue setup."); return; }
+      const key = `hestia:onboarding:${data.user.id}`;
+      let hasDraft = false;
+      try {
+        const stored = sessionStorage.getItem(key);
+        if (stored) {
+          const draft = JSON.parse(stored);
+          const parsed = onboardingDraftSchema.safeParse(draft.form);
+          if (draft.version === 1 && parsed.success) {
+            setForm(parsed.data);
+            const validSteps = parsed.data.nutrition_tracking ? [0, 1, 2, 3, 4, 5] : [0, 4, 5];
+            setStep(validSteps.includes(draft.step) ? draft.step : 0);
+            setRestored(true);
+            hasDraft = true;
+          }
+        }
+      } catch { /* Draft storage is optional. */ }
+      if (!hasDraft) {
+        const { data: profile, error: profileError } = await supabase.from("profiles").select("name,sex,age,height_cm,weight_kg,activity,goal,nutrition_tracking,timezone,allergies,dietary_restrictions,schedule_json,onboarded_at").eq("id", data.user.id).maybeSingle();
+        if (!active) return;
+        if (profileError) { setError("Your saved preferences could not be loaded. Reload before continuing."); return; }
+        if (profile) {
+          const height = profile.height_cm ? cmToFtIn(profile.height_cm) : null;
+          setForm({
+            ...initial,
+            timezone: profile.onboarded_at && profile.timezone ? profile.timezone : Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+            name: profile.name ?? "", sex: profile.sex ?? null, age: profile.age ?? "",
+            height_cm: profile.height_cm ?? "", weight_kg: profile.weight_kg ?? "",
+            height_ft: height?.ft ?? "", height_in: height?.in ?? 0,
+            weight_lb: profile.weight_kg ? kgToLb(profile.weight_kg) : "",
+            activity: profile.activity ?? null, goal: profile.goal ?? null,
+            nutrition_tracking: profile.onboarded_at ? profile.nutrition_tracking !== false : false,
+            allergies: (profile.allergies ?? []).join(", "),
+            dietary_restrictions: profile.dietary_restrictions ?? [],
+            schedule: { ...initial.schedule, ...(profile.schedule_json ?? {}) },
+          });
+        }
+      }
+      setDraftKey(key);
+      setInitializing(false);
+    }).catch(() => { if (active) setError("Your setup could not be loaded. Reload to try again."); });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!draftKey) return;
+    try { sessionStorage.setItem(draftKey, JSON.stringify({ version: 1, step, form })); } catch { /* Optional. */ }
+  }, [draftKey, step, form]);
+
+  useEffect(() => {
+    document.getElementById("onboard-step-title")?.focus();
+  }, [step, initializing]);
 
   const set = <K extends keyof FormState>(k: K, v: FormState[K]) =>
     setForm((f) => ({ ...f, [k]: v }));
@@ -77,15 +154,13 @@ export default function OnboardPage() {
   const canAdvance = (() => {
     switch (step) {
       case 0:
-        return form.name.trim().length > 0 && !!form.goal;
+        return form.name.trim().length > 0 && (!tracking || !!form.goal);
       case 1:
-        return !!form.sex && Number(form.age) >= 13;
+        return !!form.sex && Number.isInteger(Number(form.age)) && Number(form.age) >= 13 && Number(form.age) <= 100;
       case 2:
-        return (
-          Number(form.height_ft) > 0 &&
-          Number(form.height_in) >= 0 &&
-          Number(form.weight_lb) > 0
-        );
+        return form.units === "metric"
+          ? Number(form.height_cm) >= 100 && Number(form.height_cm) <= 250 && Number(form.weight_kg) >= 25 && Number(form.weight_kg) <= 300
+          : Number(form.height_ft) >= 3 && Number(form.height_ft) <= 8 && Number(form.height_in) >= 0 && Number(form.height_in) <= 11 && Number(form.weight_lb) >= 60 && Number(form.weight_lb) <= 550;
       case 3:
         return !!form.activity;
       case 4:
@@ -99,39 +174,41 @@ export default function OnboardPage() {
 
   const submit = () => {
     setError(null);
-    if (
-      !form.goal ||
-      !form.sex ||
-      !form.activity ||
-      !form.age ||
-      form.height_ft === "" ||
-      form.height_in === "" ||
-      !form.weight_lb
-    ) {
+    if (tracking && (!form.goal || !form.sex || !form.activity || !form.age)) {
       setError("Please complete every step.");
       return;
     }
     const payload: OnboardSubmission = {
       name: form.name.trim(),
-      goal: form.goal,
-      sex: form.sex,
-      age: Number(form.age),
-      height_cm: ftInToCm(Number(form.height_ft), Number(form.height_in)),
-      weight_kg: lbToKg(Number(form.weight_lb)),
-      activity: form.activity,
+      nutrition_tracking: tracking,
+      timezone: form.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+      goal: tracking ? form.goal : null,
+      sex: tracking ? form.sex : null,
+      age: tracking ? Number(form.age) : null,
+      height_cm: tracking ? (form.units === "metric" ? Number(form.height_cm) : ftInToCm(Number(form.height_ft), Number(form.height_in))) : null,
+      weight_kg: tracking ? (form.units === "metric" ? Number(form.weight_kg) : lbToKg(Number(form.weight_lb))) : null,
+      activity: tracking ? form.activity : null,
       dietary_restrictions: form.dietary_restrictions,
+      allergies: form.allergies.split(",").map((value) => value.trim()).filter(Boolean),
       schedule: form.schedule,
     };
     start(async () => {
       const result = await submitOnboarding(payload);
       if (result?.error) setError(result.error);
+      else if (result.next) {
+        try { if (draftKey) sessionStorage.removeItem(draftKey); } catch { /* Optional. */ }
+        router.push(result.next);
+      }
     });
   };
+
+  if (initializing) return <main className="min-h-screen flex items-center justify-center px-6"><p role={error ? "alert" : "status"}>{error ?? "Loading your setup..."}</p></main>;
 
   return (
     <main className="min-h-screen flex items-center justify-center px-6 py-12">
       <Card className="w-full max-w-md p-8 flex flex-col gap-7">
-        <StepDots total={TOTAL_STEPS} current={step} />
+        <StepDots total={visibleSteps.length} current={visibleSteps.indexOf(step)} />
+        {restored ? <Body size="xs" dim>Your setup was restored in this tab.</Body> : null}
 
         {step === 0 && (
           <Step
@@ -140,13 +217,17 @@ export default function OnboardPage() {
           >
             <input
               type="text"
+              aria-label="Your first name"
+              autoComplete="given-name"
               value={form.name}
               onChange={(e) => set("name", e.target.value)}
               placeholder="Your first name"
               className="px-4 py-3 rounded-thumb border border-ink-l bg-card text-ink font-sans text-[14px] outline-none focus:border-accent"
             />
             <div className="flex flex-col gap-2">
-              {GOALS.map((g) => (
+              <OptionCard label="Plan meals for my household" description="Start with meals and preferences. Nutrition targets are optional." selected={!tracking} onSelect={() => set("nutrition_tracking", false)} />
+              <OptionCard label="Plan meals and track nutrition" description="Add personal details to calculate daily targets." selected={tracking} onSelect={() => set("nutrition_tracking", true)} />
+              {tracking && GOALS.map((g) => (
                 <OptionCard
                   key={g.id}
                   label={g.label}
@@ -184,6 +265,14 @@ export default function OnboardPage() {
 
         {step === 2 && (
           <Step eyebrow="step 3 — body" title="Your starting point.">
+            <div className="flex gap-2" role="group" aria-label="Measurement units">
+              <Chip interactive variant={form.units === "us" ? "fill" : "default"} onClick={() => set("units", "us")}>US units</Chip>
+              <Chip interactive variant={form.units === "metric" ? "fill" : "default"} onClick={() => set("units", "metric")}>Metric</Chip>
+            </div>
+            {form.units === "metric" ? <>
+              <NumberField label="height" value={form.height_cm} onChange={(v) => set("height_cm", v)} min={100} max={250} suffix="cm" />
+              <NumberField label="weight" value={form.weight_kg} onChange={(v) => set("weight_kg", v)} min={25} max={300} suffix="kg" />
+            </> : <>
             <HeightField
               ft={form.height_ft}
               inches={form.height_in}
@@ -200,6 +289,7 @@ export default function OnboardPage() {
               max={550}
               suffix="lb"
             />
+            </>}
           </Step>
         )}
 
@@ -221,7 +311,7 @@ export default function OnboardPage() {
 
         {step === 4 && (
           <Step
-            eyebrow="step 5 — preferences"
+            eyebrow="your preferences"
             title="Anything Hestia should plan around?"
           >
             <Body size="sm" dim>
@@ -249,11 +339,15 @@ export default function OnboardPage() {
                 );
               })}
             </div>
+            <label className="flex flex-col gap-2 text-sm">
+              Food allergies (separate with commas)
+              <input value={form.allergies} onChange={(event) => set("allergies", event.target.value)} placeholder="Peanuts, shellfish" className="border border-ink-l bg-card rounded-thumb p-3 text-ink" />
+            </label>
           </Step>
         )}
 
         {step === 5 && (
-          <Step eyebrow="step 6 — schedule" title="When do you usually eat?">
+          <Step eyebrow="your schedule" title="When do you usually eat?">
             <TimeField
               label="breakfast"
               value={form.schedule.breakfast}
@@ -273,30 +367,28 @@ export default function OnboardPage() {
         )}
 
         {error ? (
-          <Body size="sm" className="text-danger">
-            {error}
-          </Body>
+          <p role="alert" className="text-sm text-danger">{error}</p>
         ) : null}
 
         <div className="flex justify-between items-center">
           <Btn
             variant="ghost"
-            onClick={() => setStep(Math.max(0, step - 1))}
+            onClick={() => setStep(visibleSteps[Math.max(0, visibleSteps.indexOf(step) - 1)])}
             disabled={step === 0 || pending}
           >
             ← back
           </Btn>
-          {step < TOTAL_STEPS - 1 ? (
+          {step < 5 ? (
             <Btn
               variant="primary"
-              onClick={() => setStep(step + 1)}
+              onClick={() => setStep(visibleSteps[visibleSteps.indexOf(step) + 1])}
               disabled={!canAdvance}
             >
               next →
             </Btn>
           ) : (
             <Btn variant="primary" onClick={submit} disabled={!canAdvance || pending}>
-              {pending ? "computing…" : "see my target →"}
+              {pending ? "Saving..." : tracking ? "See my target" : "Start planning"}
             </Btn>
           )}
         </div>
@@ -320,7 +412,7 @@ function Step({
         <div className="font-mono text-[10.5px] tracking-[1.4px] uppercase font-medium text-ink-3">
           {eyebrow}
         </div>
-        <H size="md" as="h1">
+        <H size="md" as="h1" id="onboard-step-title" tabIndex={-1}>
           {title}
         </H>
       </div>
@@ -388,6 +480,7 @@ function HeightField({
         <input
           type="number"
           inputMode="numeric"
+          aria-label="Height in feet"
           min={3}
           max={8}
           value={ft}
@@ -401,6 +494,7 @@ function HeightField({
         <input
           type="number"
           inputMode="numeric"
+          aria-label="Additional height in inches"
           min={0}
           max={11}
           value={inches}

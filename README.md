@@ -175,13 +175,13 @@ A nightly cron that re-runs `seed-demo.ts` keeps the data fresh.
 Hestia routes every AI call through `lib/ai/provider.ts`, which picks a
 provider based on `AI_PROVIDER`. Defaults to `xai`.
 
-| `AI_PROVIDER` | Required env | Default fast model | Default vision model |
-|---|---|---|---|
-| `xai` (default) | `XAI_API_KEY` | `grok-4-fast-reasoning` | `grok-2-vision-1212` |
-| `openai` | `OPENAI_API_KEY` | `gpt-4o-mini` | `gpt-4o-mini` |
-| `anthropic` | `ANTHROPIC_API_KEY` | `claude-haiku-4-5-20251001` | `claude-haiku-4-5-20251001` |
-| `google` | `GOOGLE_GENERATIVE_AI_API_KEY` | `gemini-2.5-flash` | `gemini-2.5-flash` |
-| `gateway` | `AI_GATEWAY_API_KEY` | `xai/grok-4-fast-reasoning` | `xai/grok-2-vision-1212` |
+| `AI_PROVIDER` | Required env | Default fast model | Default vision model | Default image model |
+|---|---|---|---|---|
+| `xai` (default) | `XAI_API_KEY` | `grok-4.3` | `grok-4.3` | `grok-imagine-image-2.0` |
+| `openai` | `OPENAI_API_KEY` | `gpt-4o-mini` | `gpt-4o-mini` | `dall-e-3` |
+| `anthropic` | `ANTHROPIC_API_KEY` | `claude-haiku-4-5-20251001` | `claude-haiku-4-5-20251001` | — |
+| `google` | `GOOGLE_GENERATIVE_AI_API_KEY` | `gemini-2.5-flash` | `gemini-2.5-flash` | `imagen-3.0-generate-001` |
+| `gateway` | `AI_GATEWAY_API_KEY` | `xai/grok-4.3` | `xai/grok-4.3` | `xai/grok-imagine-image-2.0` |
 
 Override the model per role with `AI_MODEL_FAST` / `AI_MODEL_BULK` /
 `AI_MODEL_VISION` / `AI_MODEL_IMAGE`. With the Vercel AI Gateway, model
@@ -332,12 +332,18 @@ supabase/migrations/                # 0001 → 0018+, run in order
 
 ---
 
+## Upgrading
+
+See [the household workflow upgrade notes](docs/UPGRADE-2026-11.md) for the required migrations, timezone setup, offline shopping, and access controls.
+
 ## Verification checklist
 
 | Check | How |
 |---|---|
 | Build green | `npm run build` |
-| Type-check | `npx tsc --noEmit` |
+| Type-check | `npm run typecheck` |
+| Regression tests | `npm test` |
+| All checks | `npm run check` |
 | Lint | `npm run lint` |
 | OTP sign-in | `/login` → enter email → paste code from inbox |
 | Onboarding | walk all steps → land on `/result` with kcal target |

@@ -48,12 +48,14 @@ feedback is honest, and we're all just trying to feed our families.
 
 ## Tests
 
-There is no test suite (yet). Hestia has been verified by hand against
-the README checklist. If your PR adds a piece of logic that's hard to
-sanity-check by clicking through the UI (date math, unit conversion,
-program-conflict resolution, RLS policies), include a short test in
-`__tests__/` next to the file under test. Vitest is the assumed runner;
-wire it up in your PR if it's not there yet.
+Run npm run check (Node 24+) for TypeScript, lint, and Node tests.
+Place focused regression tests in lib/**/*.test.ts; use explicit .ts imports
+for pure helpers. Prefer behavioral tests for dates, unit conversion, retries,
+out-of-order completions, and access boundaries.
+
+The database CI job replays migrations into disposable PostgreSQL with minimal
+Auth/Storage fixtures, then runs scripts/test-integrity.sql and
+scripts/test-library.sql. Never run the test bootstrap on a live database.
 
 ## Database changes
 

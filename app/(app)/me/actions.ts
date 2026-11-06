@@ -1,5 +1,6 @@
 "use server";
 
+import { normalizeTimeZone } from "@/lib/dates";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { generateText } from "ai";
@@ -139,6 +140,7 @@ export async function recomputeTargets() {
   const { error: patchErr } = await supabase
     .from("profiles")
     .update({
+      nutrition_tracking: true,
       kcal_target: targets.kcal,
       protein_target: targets.protein_g,
       carbs_target: targets.carbs_g,
@@ -347,4 +349,19 @@ export async function logWeight(value_kg: number, note?: string) {
 
   revalidatePath("/me");
   revalidatePath("/stats");
+}
+
+
+// Dates and nutrition display are independent from body measurements.
+export async function updateHouseholdPreferences(args: { timezone: string; nutrition_tracking: boolean }) {
+  const { supabase, user } = await getUserOrRedirect();
+  try { new Intl.DateTimeFormat("en-US", { timeZone: args.timezone }); }
+  catch { return { error: "Choose a valid timezone." }; }
+  if (typeof args.nutrition_tracking !== "boolean") return { error: "Invalid nutrition preference." };
+  const { error } = await supabase.from("profiles").update({
+    timezone: normalizeTimeZone(args.timezone), nutrition_tracking: args.nutrition_tracking,
+  }).eq("id", user.id);
+  if (error) return { error: error.message };
+  for (const path of ["/me", "/today", "/stats", "/plan", "/shop"]) revalidatePath(path);
+  return { ok: true };
 }

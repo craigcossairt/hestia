@@ -1,3 +1,4 @@
+import { addDays, dateInTimeZone, isCalendarDate, mondayOfWeek, normalizeTimeZone } from "@/lib/dates";
 import { H, Body, Label, Mono, Stat } from "@/components/ds";
 import { createClient } from "@/lib/supabase/server";
 import { PlanGrid, type PlanCellEntry } from "@/components/plan/plan-grid";
@@ -7,7 +8,7 @@ import { WeekNavigator } from "@/components/plan/week-navigator";
 import { inferSlotDefaults } from "@/lib/programs";
 import type { Slot } from "@/lib/types/database";
 
-const WEEKDAY = new Intl.DateTimeFormat("en-US", { weekday: "short" });
+const WEEKDAY = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: "UTC" });
 
 // Slots always rendered as rows on the plan grid.
 const BASE_SLOTS: Slot[] = ["breakfast", "lunch", "dinner"];
@@ -15,34 +16,11 @@ const BASE_SLOTS: Slot[] = ["breakfast", "lunch", "dinner"];
 // in the current week.
 const OPTIONAL_SLOTS: Slot[] = ["snack", "dessert", "beverage"];
 
-function startOfWeek(d: Date): Date {
-  // Monday-anchored
-  const day = d.getDay(); // 0 = Sun
-  const diff = day === 0 ? -6 : 1 - day;
-  const out = new Date(d);
-  out.setDate(d.getDate() + diff);
-  out.setHours(0, 0, 0, 0);
-  return out;
-}
-
-function isValidDate(s: string): boolean {
-  return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
-}
-
-function snapToMonday(dateStr: string): Date {
-  const d = new Date(`${dateStr}T00:00:00`);
-  return startOfWeek(d);
-}
-
-function nextDays(start: Date, n: number) {
+function nextDays(start: string, n: number) {
   return Array.from({ length: n }, (_, i) => {
-    const d = new Date(start);
-    d.setDate(start.getDate() + i);
-    return {
-      date: d.toISOString().slice(0, 10),
-      weekday: WEEKDAY.format(d).toLowerCase(),
-      dayNum: String(d.getDate()),
-    };
+    const date = addDays(start, i);
+    const instant = new Date(date + "T12:00:00Z");
+    return { date, weekday: WEEKDAY.format(instant).toLowerCase(), dayNum: String(instant.getUTCDate()) };
   });
 }
 
@@ -58,14 +36,13 @@ export default async function PlanPage({
     data: { user },
   } = await supabase.auth.getUser();
 
-  const start =
-    sp?.week && isValidDate(sp.week)
-      ? snapToMonday(sp.week)
-      : startOfWeek(new Date());
+  const { data: profileRow } = user ? await supabase.from("profiles").select("active_programs, timezone").eq("id", user.id).maybeSingle() : { data: null };
+  const timeZone = normalizeTimeZone(profileRow?.timezone);
+  const thisWeekStr = mondayOfWeek(dateInTimeZone(new Date(), timeZone));
+  const start = sp?.week && isCalendarDate(sp.week) ? mondayOfWeek(sp.week) : thisWeekStr;
   const days = nextDays(start, 7);
   const dateRange = { from: days[0].date, to: days[6].date };
-  const weekStartStr = days[0].date;
-  const thisWeekStr = startOfWeek(new Date()).toISOString().slice(0, 10);
+  const weekStartStr = start;
   const isCurrentWeek = weekStartStr === thisWeekStr;
 
   const entries: Record<string, Record<Slot, PlanCellEntry | undefined>> = {};
@@ -76,11 +53,6 @@ export default async function PlanPage({
   const entryLabels: Record<string, string> = {};
 
   if (user) {
-    const { data: profileRow } = await supabase
-      .from("profiles")
-      .select("active_programs")
-      .eq("id", user.id)
-      .maybeSingle();
     userActivePrograms =
       ((profileRow as { active_programs?: string[] | null } | null)
         ?.active_programs) ?? [];
@@ -109,7 +81,7 @@ export default async function PlanPage({
     for (const row of rows) {
       const dateLabel = new Date(`${row.date}T00:00:00`).toLocaleDateString(
         "en-US",
-        { weekday: "short" },
+        { weekday: "short", timeZone: "UTC" },
       );
       labelByEntryId.set(row.id, `${dateLabel.toLowerCase()} ${row.slot}`);
     }
@@ -134,12 +106,12 @@ export default async function PlanPage({
       slotsWithEntries.add(row.slot);
       // Only count kcal for the original cook session, not leftovers, so the
       // weekly average isn't double-counted.
-      if (row.recipes?.kcal && !row.is_leftover_of)
+      if (row.recipes?.kcal)
         weekStats.kcal += row.recipes.kcal;
       if (cell) weekStats.planned += 1;
       const dateLabel = new Date(`${row.date}T00:00:00`).toLocaleDateString(
         "en-US",
-        { weekday: "short" },
+        { weekday: "short", timeZone: "UTC" },
       );
       entryLabels[row.id] = `${dateLabel.toLowerCase()} ${row.slot} — ${row.recipes?.name ?? "?"}`;
     }
@@ -164,7 +136,7 @@ export default async function PlanPage({
           {isCurrentWeek ? "Plan" : "Week ahead"}
         </H>
         <Body size="lg" dim>
-          Click a meal to open its recipe. Hover a card to remove or swap.
+          Open a recipe or use the meal controls to swap, move or remove. Changes can be undone.
         </Body>
       </header>
 

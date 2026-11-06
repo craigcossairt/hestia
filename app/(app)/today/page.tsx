@@ -1,3 +1,6 @@
+import { Suspense } from "react";
+import { TonightPanel } from "@/components/today/tonight-panel";
+import { dateInTimeZone, dayBoundsUtc, isCalendarDate, normalizeTimeZone } from "@/lib/dates";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Sparkles } from "lucide-react";
@@ -25,14 +28,6 @@ const SLOTS = [
   "beverage",
 ] as const;
 
-function todayStr(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function isValidDate(s: string): boolean {
-  return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
-}
-
 export default async function TodayPage({
   searchParams,
 }: {
@@ -40,8 +35,9 @@ export default async function TodayPage({
 }) {
   const sp = await searchParams;
   const viewAs = sp?.as ?? null;
-  const date = sp?.date && isValidDate(sp.date) ? sp.date : todayStr();
-  const isToday = date === todayStr();
+  let timeZone = "UTC";
+  let date = sp?.date && isCalendarDate(sp.date) ? sp.date : dateInTimeZone(new Date(), timeZone);
+  let nutritionTracking = true;
 
   const supabase = isSupabaseConfigured() ? await createClient() : null;
   const user = supabase ? (await supabase.auth.getUser()).data.user : null;
@@ -85,13 +81,17 @@ export default async function TodayPage({
   let viewedScopeLabel: string | null = null;
 
   if (user && supabase) {
-    const { data } = await supabase
+    const { data, error: profileError } = await supabase
       .from("profiles")
       .select(
-        "name, kcal_target, protein_target, carbs_target, fat_target, schedule_json, onboarded_at, active_programs, family_json",
+        "name, kcal_target, protein_target, carbs_target, fat_target, schedule_json, onboarded_at, active_programs, family_json, timezone, nutrition_tracking",
       )
       .eq("id", user.id)
       .maybeSingle();
+    if (profileError) throw new Error("Could not load your household. Please retry.");
+    timeZone = normalizeTimeZone(data?.timezone);
+    date = sp?.date && isCalendarDate(sp.date) ? sp.date : dateInTimeZone(new Date(), timeZone);
+    nutritionTracking = data?.nutrition_tracking !== false;
     if (!data?.onboarded_at) redirect("/onboard");
 
     const familyRaw =
@@ -130,19 +130,21 @@ export default async function TodayPage({
       plan = (planRows ?? []) as unknown as PlanRow[];
     }
 
+    const dayBounds = dayBoundsUtc(date, timeZone);
     let logQuery = supabase
       .from("meal_logs")
       .select(
         "id, custom_name, slot, kcal, protein, carbs, fat, recipe_id, recipes:recipe_id(name)",
       )
       .eq("user_id", user.id)
-      .gte("logged_at", `${date}T00:00:00`)
-      .lt("logged_at", `${date}T23:59:59`)
+      .gte("logged_at", dayBounds.start)
+      .lt("logged_at", dayBounds.end)
       .order("logged_at", { ascending: false });
     logQuery = viewedMember
       ? logQuery.eq("family_member_id", viewedMember.id)
       : logQuery.is("family_member_id", null);
-    const { data: logRows } = await logQuery;
+    const { data: logRows, error: logError } = await logQuery;
+    if (logError) throw new Error("Could not load your meals. Please retry.");
     logs = (logRows ?? []) as unknown as LogRow[];
 
     totals = (logRows ?? []).reduce(
@@ -156,11 +158,13 @@ export default async function TodayPage({
     );
   }
 
+  const isToday = date === dateInTimeZone(new Date(), timeZone);
+  if (viewedMember) nutritionTracking = Boolean(viewedMember.kcal_target);
   const name = profile?.name?.split(" ")[0] ?? "there";
-  const kcalTarget = profile?.kcal_target ?? 2140;
-  const proteinTarget = profile?.protein_target ?? 140;
-  const carbsTarget = profile?.carbs_target ?? 220;
-  const fatTarget = profile?.fat_target ?? 70;
+  const kcalTarget = profile?.kcal_target ?? 0;
+  const proteinTarget = profile?.protein_target ?? 0;
+  const carbsTarget = profile?.carbs_target ?? 0;
+  const fatTarget = profile?.fat_target ?? 0;
   const schedule = profile?.schedule_json ?? {
     breakfast: "08:00",
     lunch: "12:30",
@@ -221,7 +225,7 @@ export default async function TodayPage({
 
       <header className="flex flex-col gap-4">
         <div className="flex items-center justify-between flex-wrap gap-3">
-          <DateNavigator date={date} />
+          <DateNavigator date={date} timeZone={timeZone} />
           <MemberSwitcher
             selectedId={viewedMember?.id ?? null}
             members={family.map((m) => ({ id: m.id, name: m.name }))}
@@ -238,7 +242,7 @@ export default async function TodayPage({
         </H>
       </header>
 
-      <section className="grid md:grid-cols-[auto_1fr] gap-10 items-center">
+      {nutritionTracking && kcalTarget > 0 ? <section className="grid md:grid-cols-[auto_1fr] gap-10 items-center">
         <Ring
           value={Math.min(1, totals.kcal / kcalTarget)}
           size={200}
@@ -253,13 +257,26 @@ export default async function TodayPage({
           {user ? (
             <div className="pt-2">
               <LogAnythingButton
+                date={date}
+                timeZone={timeZone}
                 familyMemberId={viewedMember?.id ?? null}
                 scopeLabel={viewedScopeLabel ?? undefined}
               />
             </div>
           ) : null}
         </div>
-      </section>
+      </section> : (
+        <div className="flex flex-wrap items-center gap-4">
+          <LogAnythingButton date={date} timeZone={timeZone} familyMemberId={viewedMember?.id ?? null} scopeLabel={viewedScopeLabel ?? undefined} />
+          {!viewedMember && <Link href="/me" className="text-sm text-accent underline">Set up optional nutrition targets</Link>}
+        </div>
+      )}
+
+      {user && isToday && !viewedMember && (
+        <Suspense fallback={<Body role="status" dim>Looking at tonight&apos;s dinner...</Body>}>
+          <TonightPanel userId={user.id} date={date} timeZone={timeZone} />
+        </Suspense>
+      )}
 
       <section className="flex flex-col gap-4">
         <Label>{viewedMember ? `${headerName}'s meals` : "today's meals"}</Label>
@@ -302,6 +319,8 @@ export default async function TodayPage({
                 key={slot}
                 slot={slot}
                 time={time}
+                date={date}
+                timeZone={timeZone}
                 familyMemberId={viewedMember?.id ?? null}
                 scopeLabel={viewedScopeLabel ?? undefined}
               />
@@ -328,7 +347,7 @@ export default async function TodayPage({
                   </span>
                 </div>
                 <Mono className="text-ink-3 text-[12px] shrink-0">
-                  {log.kcal ?? 0} kcal
+                  {log.kcal == null ? "Nutrition unknown" : `${log.kcal} kcal`}
                   {log.protein != null ? ` · ${log.protein}g protein` : ""}
                 </Mono>
                 <RemoveLogButton logId={log.id} />

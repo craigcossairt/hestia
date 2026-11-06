@@ -40,6 +40,8 @@ export function Chip({
   const Comp = (Tag ?? (onClick ? "button" : "span")) as React.ElementType;
   return (
     <Comp
+      type={Comp === "button" ? "button" : undefined}
+      aria-pressed={Comp === "button" && interactive ? variant === "fill" : undefined}
       onClick={onClick}
       className={cn(
         chipVariants({ variant, interactive: interactive ?? !!onClick }),

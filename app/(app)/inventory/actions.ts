@@ -2,6 +2,8 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { z } from "zod";
+import { dayBoundsUtc, isCalendarDate, normalizeTimeZone } from "@/lib/dates";
 import { createClient } from "@/lib/supabase/server";
 import type { PantryLocation, PantrySource } from "@/lib/types/database";
 
@@ -27,9 +29,18 @@ export async function addPantryItem(item: {
   location?: PantryLocation;
   source?: PantrySource;
   expires_at?: string | null;
+  expires_on?: string | null;
   photo_url?: string | null;
 }) {
   const { supabase, user } = await getUserOrRedirect();
+  let expiresAt = item.expires_at ?? null;
+  if (item.expires_on) {
+    if (!isCalendarDate(item.expires_on)) return { error: "Choose a valid use-by date." };
+    const { data: profile, error } = await supabase.from("profiles").select("timezone").eq("id", user.id).single();
+    if (error) return { error: "Could not read your household timezone. Please retry." };
+    try { expiresAt = new Date(Date.parse(dayBoundsUtc(item.expires_on, normalizeTimeZone(profile.timezone)).end) - 1).toISOString(); }
+    catch { return { error: "Choose a valid use-by date in your household timezone." }; }
+  }
   const { error } = await supabase.from("pantry_items").insert({
     user_id: user.id,
     name: item.name.toLowerCase().trim(),
@@ -37,7 +48,7 @@ export async function addPantryItem(item: {
     unit: item.unit ?? "each",
     location: item.location ?? "pantry",
     source: item.source ?? "manual",
-    expires_at: item.expires_at ?? null,
+    expires_at: expiresAt,
     photo_url: item.photo_url ?? null,
   });
   if (error) return { error: error.message };
@@ -187,4 +198,24 @@ export async function decrementInventoryFromIngredients(
   }
   bumpRevalidations();
   return { matched };
+}
+
+/** A use-by date remains valid through the end of that household calendar day. */
+export async function updatePantryExpiry(id: string, date: string | null) {
+  if (!z.string().uuid().safeParse(id).success || (date !== null && !isCalendarDate(date))) {
+    return { error: "Choose a valid item and use-by date." };
+  }
+  const { supabase, user } = await getUserOrRedirect();
+  let expiresAt: string | null = null;
+  if (date) {
+    const { data: profile, error } = await supabase.from("profiles").select("timezone").eq("id", user.id).single();
+    if (error) return { error: "Could not read your household timezone. Please retry." };
+    try { expiresAt = new Date(Date.parse(dayBoundsUtc(date, normalizeTimeZone(profile.timezone)).end) - 1).toISOString(); }
+    catch { return { error: "Choose a valid use-by date in your household timezone." }; }
+  }
+  const { data, error } = await supabase.from("pantry_items").update({ expires_at: expiresAt })
+    .eq("id", id).eq("user_id", user.id).select("id").maybeSingle();
+  if (error || !data) return { error: "The date was not saved. This item may have been removed." };
+  bumpRevalidations();
+  return { ok: true };
 }

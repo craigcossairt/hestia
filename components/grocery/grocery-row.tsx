@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useOptimistic, useState, useTransition } from "react";
 import { Body, Mono, Check } from "@/components/ds";
 import { toggleGroceryItem } from "@/app/(app)/shop/actions";
 import { cn } from "@/lib/utils";
+import { useGroceryPrices } from "./price-provider";
 
 interface GroceryRowProps {
   itemKey: string;
@@ -34,16 +35,15 @@ export function GroceryRow({
   aisleNumber,
   productName,
 }: GroceryRowProps) {
-  const [checked, setChecked] = useState(initialChecked);
+  const { matches } = useGroceryPrices();
+  const match = matches[name.toLowerCase()];
+  priceCents = match?.priceCents ?? priceCents;
+  salePriceCents = match?.salePriceCents ?? salePriceCents;
+  aisleNumber = match?.aisleNumber ?? aisleNumber;
+  productName = match?.description ?? productName;
+  const [error, setError] = useState<string | null>(null);
+  const [checked, setChecked] = useOptimistic(initialChecked);
   const [pending, start] = useTransition();
-  // Sync local state when the parent re-renders with a new `initialChecked`.
-  // Required for the bulk select-all / deselect-section actions to actually
-  // update the row UI after the server-side revalidation: React preserves
-  // useState across re-renders, so without this effect the checkboxes stay
-  // visually unchanged even though the database is correct.
-  useEffect(() => {
-    setChecked(initialChecked);
-  }, [initialChecked]);
   return (
     <li
       className={cn(
@@ -55,14 +55,17 @@ export function GroceryRow({
         checked={checked}
         disabled={pending}
         onChange={(next) => {
-          setChecked(next);
           start(async () => {
-            await toggleGroceryItem(itemKey, next);
+            setChecked(next);
+            setError(null);
+            try { const result = await toggleGroceryItem(itemKey, next); if (result?.error) throw new Error(result.error); }
+            catch { setChecked(!next); setError("Could not save. Try again or open your saved offline list."); }
           });
         }}
         size={20}
       />
       <div className="flex-1 min-w-0">
+        {error && <p role="alert" className="text-sm text-danger">{error}</p>}
         <Body className={cn("text-ink", checked && "line-through")}>{name}</Body>
         <div className="text-ink-3 font-sans text-[11px] mt-0.5 flex items-center gap-2 flex-wrap">
           <span>

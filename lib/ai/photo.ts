@@ -20,8 +20,10 @@
 //   5. null — caller renders a FoodImage SVG fallback.
 
 import { experimental_generateImage } from "ai";
+import { safeFetchUrl } from "@/lib/http/safe-fetch";
+import { checkAiQuota } from "./quota";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { getImageModel } from "./provider";
+import { getImageGenerationParams, getImageModel } from "./provider";
 
 export interface ResolvedPhoto {
   url: string;
@@ -31,6 +33,7 @@ export interface ResolvedPhoto {
 export async function resolveRecipePhoto(args: {
   recipeName: string;
   sourceUrl?: string | null;
+  sourceImageUrl?: string | null;
   // URL the AI returned alongside the recipe (likely from its own web
   // search). When present and points at a real image, we use it directly
   // instead of running another search.
@@ -48,7 +51,7 @@ export async function resolveRecipePhoto(args: {
   supabase?: SupabaseClient;
   userId?: string;
 }): Promise<ResolvedPhoto | null> {
-  const { recipeName, sourceUrl, aiImageUrl, promptHint, supabase, userId } =
+  const { recipeName, sourceUrl, sourceImageUrl, aiImageUrl, promptHint, supabase, userId } =
     args;
 
   // 0. AI's own search result
@@ -57,8 +60,12 @@ export async function resolveRecipePhoto(args: {
     if (validated) return { url: validated, source: "ai_search" };
   }
 
-  // 1. Source page og:image
-  if (sourceUrl) {
+  // 1. Prefer the already-fetched source image, avoiding a second page download.
+  if (sourceImageUrl) {
+    const validated = await validateImageUrl(sourceImageUrl);
+    if (validated) return { url: validated, source: "og" };
+  }
+  if (sourceUrl && !sourceImageUrl) {
     const og = await tryExtractOgImage(sourceUrl);
     if (og) return { url: og, source: "og" };
   }
@@ -91,41 +98,22 @@ export async function resolveRecipePhoto(args: {
 // starts with image/). Falls back to extension sniffing if HEAD isn't
 // allowed. Returns the (possibly canonical) URL on success; null otherwise.
 async function validateImageUrl(url: string): Promise<string | null> {
-  if (!/^https?:\/\//.test(url)) return null;
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 4000);
-    const res = await fetch(url, {
-      method: "HEAD",
-      signal: controller.signal,
-      headers: { "User-Agent": "HestiaBot/1.0" },
-    });
-    clearTimeout(timeout);
-    if (!res.ok) return null;
-    const ct = res.headers.get("content-type") ?? "";
-    if (ct.startsWith("image/")) return url;
-    return null;
-  } catch {
-    // HEAD blocked or network error — fall back to extension check so a
-    // direct .jpg/.png link still passes.
-    if (/\.(jpe?g|png|webp|avif|gif)(\?|$)/i.test(url)) return url;
-    return null;
-  }
+    const res = await safeFetchUrl(url, { method: "HEAD", timeoutMs: 4000 });
+    return res.ok && (res.headers.get("content-type") ?? "").startsWith("image/") ? res.url : null;
+  } catch { return null; }
 }
 
 // Lightweight og:image extractor. Avoids pulling in a full HTML parser —
 // regex is fine for the meta tag.
 async function tryExtractOgImage(url: string): Promise<string | null> {
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 6000);
-    const res = await fetch(url, {
-      signal: controller.signal,
+    const res = await safeFetchUrl(url, {
+      timeoutMs: 6000, maxBytes: 2_000_000, contentTypes: ["text/html", "application/xhtml+xml"],
       headers: {
         "User-Agent": "HestiaBot/1.0 (recipe photo extractor)",
       },
     });
-    clearTimeout(timeout);
     if (!res.ok) return null;
     const html = await res.text();
     const m =
@@ -139,15 +127,7 @@ async function tryExtractOgImage(url: string): Promise<string | null> {
         /<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["']/i,
       );
     if (!m) return null;
-    const candidate = m[1];
-    if (!/^https?:\/\//.test(candidate)) {
-      try {
-        return new URL(candidate, url).toString();
-      } catch {
-        return null;
-      }
-    }
-    return candidate;
+    return validateImageUrl(new URL(m[1], res.url).toString());
   } catch {
     return null;
   }
@@ -245,6 +225,8 @@ async function tryGenerateAiPhoto(args: {
   const { name, hint, supabase, userId } = args;
   const model = getImageModel();
   if (!model) return null;
+  const quota = await checkAiQuota(supabase, userId);
+  if (!quota.ok) return null;
   try {
     const description = hint ? `${name}. ${hint}` : name;
     const result = await experimental_generateImage({
@@ -254,7 +236,7 @@ async function tryGenerateAiPhoto(args: {
         `natural light, shallow depth of field, no text, no watermarks, ` +
         `editorial style on a clean surface.`,
       n: 1,
-      size: "1024x1024",
+      ...getImageGenerationParams(),
     });
     const image = result.image;
     if (!image) return null;

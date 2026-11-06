@@ -1,3 +1,5 @@
+import { addDays, dateInTimeZone, isCalendarDate, mondayOfWeek, normalizeTimeZone } from "@/lib/dates";
+import { nutritionContext } from "@/lib/ai/nutrition-context";
 import { type NextRequest } from "next/server";
 import { streamObject } from "ai";
 import { createClient } from "@/lib/supabase/server";
@@ -28,19 +30,6 @@ import type { FamilyMember } from "@/lib/family";
 export const maxDuration = 300;
 
 const REQUIRED_SLOTS: PlanSlot[] = ["breakfast", "lunch", "dinner"];
-
-function startOfWeek(d: Date): Date {
-  const day = d.getDay();
-  const diff = day === 0 ? -6 : 1 - day;
-  const out = new Date(d);
-  out.setDate(d.getDate() + diff);
-  out.setHours(0, 0, 0, 0);
-  return out;
-}
-
-function isValidDate(s: string): boolean {
-  return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
-}
 
 interface RequestBody {
   week_start?: string;
@@ -73,7 +62,7 @@ export async function POST(req: NextRequest) {
       supabase
         .from("profiles")
         .select(
-          "goal, protein_target, dietary_restrictions, allergies, disliked_foods, medical_conditions, active_programs, family_json",
+          "nutrition_tracking, timezone, goal, protein_target, dietary_restrictions, allergies, disliked_foods, medical_conditions, active_programs, family_json",
         )
         .eq("id", user.id)
         .maybeSingle(),
@@ -127,16 +116,11 @@ export async function POST(req: NextRequest) {
   if (body?.include_dessert) slots.push("dessert");
   if (body?.include_beverage) slots.push("beverage");
 
-  const requestedWeek =
-    body?.week_start && isValidDate(body.week_start)
-      ? new Date(`${body.week_start}T00:00:00`)
-      : new Date();
-  const start = startOfWeek(requestedWeek);
-  const dates = Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(start);
-    d.setDate(start.getDate() + i);
-    return d.toISOString().slice(0, 10);
-  });
+  const requestedWeek = body?.week_start && isCalendarDate(body.week_start)
+    ? body.week_start
+    : dateInTimeZone(new Date(), normalizeTimeZone(profile?.timezone));
+  const start = mondayOfWeek(requestedWeek);
+  const dates = Array.from({ length: 7 }, (_, index) => addDays(start, index));
 
   // Existing (date, slot) pairs the AI should NOT regenerate. When
   // regenerate=true, hide these so the AI fills the whole week (the save
@@ -169,8 +153,7 @@ export async function POST(req: NextRequest) {
       week_dates: dates,
       slots,
       existing,
-      goal: profile?.goal ?? null,
-      protein_target: profile?.protein_target ?? null,
+      ...nutritionContext(profile),
       dietary_restrictions: profile?.dietary_restrictions ?? [],
       household_allergies: householdAllergies,
       household_dislikes: householdDislikes,

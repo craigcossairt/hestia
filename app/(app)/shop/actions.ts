@@ -13,7 +13,7 @@ export async function toggleGroceryItem(itemKey: string, nextChecked: boolean) {
   } = await supabase.auth.getUser();
   if (!user) redirect("/login");
 
-  await supabase
+  const { error } = await supabase
     .from("grocery_overrides")
     .upsert(
       {
@@ -24,7 +24,9 @@ export async function toggleGroceryItem(itemKey: string, nextChecked: boolean) {
       },
       { onConflict: "user_id,item_key" },
     );
+  if (error) return { error: "Could not save this checkoff." };
   revalidatePath("/shop");
+  return { ok: true };
 }
 
 export async function clearCheckedGroceryItems() {
@@ -214,4 +216,21 @@ export async function removeGroceryPurchase(id: string) {
   revalidatePath("/shop");
   revalidatePath("/stats");
   return { ok: true };
+}
+
+export async function getGroceryPrices(names: string[], bypassCache = false) {
+  if (names.length > 250 || names.some((name) => typeof name !== "string" || name.length > 200)) {
+    return { error: "The list is too large to price." };
+  }
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return { error: "Sign in to load prices." };
+  const { data: profile, error } = await supabase.from("profiles")
+    .select("preferred_kroger_location_id").eq("id", user.id).maybeSingle();
+  if (error || !profile?.preferred_kroger_location_id) return { error: "Choose a store in your profile." };
+  try {
+    const { lookupPricesForList } = await import("@/lib/kroger/products");
+    const prices = await lookupPricesForList({ supabase, locationId: profile.preferred_kroger_location_id, queries: names, bypassCache });
+    return { prices: Object.fromEntries(prices) };
+  } catch { return { error: "Prices are unavailable. Your shopping list is ready to use." }; }
 }

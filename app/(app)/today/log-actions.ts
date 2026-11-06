@@ -1,204 +1,81 @@
-"use server";
+﻿"use server";
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
-import { decrementInventoryFromIngredients } from "@/app/(app)/inventory/actions";
+import { localDateTimeToUtc, normalizeTimeZone, timeInTimeZone } from "@/lib/dates";
 import type { Slot } from "@/lib/types/database";
 
+const SlotSchema = z.enum(["breakfast", "lunch", "dinner", "dessert", "snack", "beverage"]);
+const Macro = z.number().finite().min(0).max(20000).nullable();
+const CustomMeal = z.object({
+  recipe_id: z.string().uuid().nullable().optional(), custom_name: z.string().trim().min(1).max(300).nullable().optional(),
+  slot: SlotSchema.nullable().optional(), family_member_id: z.string().min(1).max(100).nullable().optional(),
+  logged_at: z.string().datetime({ offset: true }).nullable().optional(), request_id: z.string().uuid().optional(),
+  kcal: Macro, protein: Macro, carbs: Macro, fat: Macro,
+});
 async function getUserOrRedirect() {
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { data: { user } } = await supabase.auth.getUser();
   if (!user) redirect("/login");
   return { supabase, user };
 }
+function refreshMeals() {
+  for (const path of ["/today", "/plan", "/stats", "/shop", "/inventory"]) revalidatePath(path);
+}
 
-// Log a planned meal (mark plan entry status='logged' + insert meal_log row).
 export async function logPlannedMeal(planEntryId: string) {
+  if (!z.string().uuid().safeParse(planEntryId).success) return { error: "Invalid meal." };
   const { supabase, user } = await getUserOrRedirect();
-
-  const { data: entry } = await supabase
-    .from("meal_plan_entries")
-    .select(
-      "id, slot, recipe_id, recipes:recipe_id(name, kcal, protein, carbs, fat, ingredients_json)",
-    )
-    .eq("id", planEntryId)
-    .eq("user_id", user.id)
-    .maybeSingle();
-
-  if (!entry?.recipe_id) {
-    return { error: "No recipe attached to this slot." };
-  }
-
-  const recipe = entry.recipes as unknown as {
-    name: string;
-    kcal: number | null;
-    protein: number | null;
-    carbs: number | null;
-    fat: number | null;
-    ingredients_json: Array<{ name: string; qty: number; unit: string }> | null;
-  } | null;
-
-  const [{ error: planErr }, { error: logErr }] = await Promise.all([
-    supabase
-      .from("meal_plan_entries")
-      .update({ status: "logged" })
-      .eq("id", planEntryId)
-      .eq("user_id", user.id),
-    supabase.from("meal_logs").insert({
-      user_id: user.id,
-      recipe_id: entry.recipe_id,
-      slot: entry.slot,
-      logged_at: new Date().toISOString(),
-      kcal: recipe?.kcal ?? null,
-      protein: recipe?.protein ?? null,
-      carbs: recipe?.carbs ?? null,
-      fat: recipe?.fat ?? null,
-    }),
+  const [entry, profile] = await Promise.all([
+    supabase.from("meal_plan_entries").select("date").eq("id", planEntryId).eq("user_id", user.id).maybeSingle(),
+    supabase.from("profiles").select("timezone").eq("id", user.id).single(),
   ]);
-
-  if (planErr || logErr) {
-    return { error: planErr?.message ?? logErr?.message ?? "Failed to log." };
-  }
-
-  // Best-effort inventory decrement when the user has opted in. Non-blocking
-  // — a failure here doesn't undo the log.
-  const { data: prefs } = await supabase
-    .from("profiles")
-    .select("auto_decrement_pantry")
-    .eq("id", user.id)
-    .maybeSingle();
-  if (prefs?.auto_decrement_pantry && recipe?.ingredients_json?.length) {
-    try {
-      await decrementInventoryFromIngredients(recipe.ingredients_json);
-    } catch (err) {
-      console.warn("auto-decrement skipped:", (err as Error).message);
-    }
-  }
-
-  revalidatePath("/today");
-  revalidatePath("/plan");
-  // Pantry can shrink (auto-decrement) or recipe history can shift,
-  // both of which affect what /shop says you still need.
-  revalidatePath("/shop");
+  if (entry.error || profile.error) return { error: entry.error?.message ?? profile.error?.message };
+  if (!entry.data) return { error: "Meal not found." };
+  const zone = normalizeTimeZone(profile.data?.timezone);
+  // Use the selected plan's day, preserving a sensible local time. Noon avoids
+  // DST gaps when recording a historical meal at today's clock time.
+  let loggedAt: string;
+  try { loggedAt = localDateTimeToUtc(entry.data.date, timeInTimeZone(new Date(), zone), zone); }
+  catch { loggedAt = localDateTimeToUtc(entry.data.date, "12:00", zone); }
+  const { error } = await supabase.rpc("log_household_meal", { p_payload: { plan_entry_id: planEntryId, logged_at: loggedAt } });
+  if (error) return { error: error.message };
+  refreshMeals(); return { ok: true as const };
 }
 
 export async function skipPlannedMeal(planEntryId: string) {
   const { supabase, user } = await getUserOrRedirect();
-  await supabase
-    .from("meal_plan_entries")
-    .update({ status: "skipped" })
-    .eq("id", planEntryId)
-    .eq("user_id", user.id);
-  revalidatePath("/today");
-  revalidatePath("/plan");
-  // Pantry can shrink (auto-decrement) or recipe history can shift,
-  // both of which affect what /shop says you still need.
-  revalidatePath("/shop");
+  const { error } = await supabase.from("meal_plan_entries").update({ status: "skipped" }).eq("id", planEntryId).eq("user_id", user.id).eq("status", "planned");
+  if (error) return { error: error.message };
+  refreshMeals(); return { ok: true as const };
 }
 
-// Log an ad-hoc meal not tied to the plan. The slot (if provided) is now
-// stored on the log itself, so the Today slot card picks it up directly even
-// without a plan entry. logged_at can be overridden so users can log meals
-// after-the-fact at the right time (defaults to now).
 export async function logCustomMeal(payload: {
-  recipe_id?: string | null;
-  custom_name?: string | null;
-  slot?: Slot | null;
-  family_member_id?: string | null;
-  logged_at?: string | null;
-  kcal: number;
-  protein: number;
-  carbs: number;
-  fat: number;
+  recipe_id?: string | null; custom_name?: string | null; slot?: Slot | null;
+  family_member_id?: string | null; logged_at?: string | null; request_id?: string;
+  kcal: number | null; protein: number | null; carbs: number | null; fat: number | null;
 }) {
-  const { supabase, user } = await getUserOrRedirect();
-  if (!payload.recipe_id && !payload.custom_name) {
-    return { error: "Need a recipe or a name." };
-  }
-
-  const { error } = await supabase.from("meal_logs").insert({
-    user_id: user.id,
-    recipe_id: payload.recipe_id ?? null,
-    custom_name: payload.custom_name ?? null,
-    slot: payload.slot ?? null,
-    family_member_id: payload.family_member_id ?? null,
-    logged_at: payload.logged_at ?? new Date().toISOString(),
-    kcal: payload.kcal,
-    protein: payload.protein,
-    carbs: payload.carbs,
-    fat: payload.fat,
-  });
+  const parsed = CustomMeal.safeParse(payload);
+  if (!parsed.success) return { error: "Check the meal date and nutrition values." };
+  if (!parsed.data.recipe_id && !parsed.data.custom_name) return { error: "Need a recipe or a name." };
+  const { supabase } = await getUserOrRedirect();
+  const { error } = await supabase.rpc("log_household_meal", { p_payload: {
+    ...parsed.data, logged_at: parsed.data.logged_at ?? new Date().toISOString(),
+    kcal: parsed.data.kcal == null ? null : Math.round(parsed.data.kcal),
+    protein: parsed.data.protein == null ? null : Math.round(parsed.data.protein),
+    carbs: parsed.data.carbs == null ? null : Math.round(parsed.data.carbs),
+    fat: parsed.data.fat == null ? null : Math.round(parsed.data.fat),
+  } });
   if (error) return { error: error.message };
-
-  // Mark the plan entry (if any) as logged so /plan reflects adherence.
-  // Self-only — member views don't touch the household plan.
-  if (payload.slot && !payload.family_member_id) {
-    const date = (payload.logged_at ?? new Date().toISOString()).slice(0, 10);
-    await supabase
-      .from("meal_plan_entries")
-      .update({ status: "logged" })
-      .eq("user_id", user.id)
-      .eq("date", date)
-      .eq("slot", payload.slot);
-  }
-
-  revalidatePath("/today");
-  revalidatePath("/stats");
-  // Custom logs can flip an existing plan entry to "logged" (and may
-  // shrink pantry indirectly if the user later auto-decrements). /shop
-  // reads plan + pantry, so refresh it.
-  revalidatePath("/shop");
+  refreshMeals(); return { ok: true as const };
 }
 
 export async function removeMealLog(logId: string) {
-  const { supabase, user } = await getUserOrRedirect();
-
-  // Read the log first so we can roll back the matching plan entry's
-  // status if this log was created by "Mark eaten" on a planned slot.
-  // Without this rollback, removing a log leaves the plan entry stuck
-  // at status="logged" — the user can no longer mark it eaten and the
-  // logged row is gone, so the meal is in a dead-end state.
-  const { data: log } = await supabase
-    .from("meal_logs")
-    .select("recipe_id, slot, logged_at")
-    .eq("id", logId)
-    .eq("user_id", user.id)
-    .maybeSingle();
-
-  const { error } = await supabase
-    .from("meal_logs")
-    .delete()
-    .eq("id", logId)
-    .eq("user_id", user.id);
+  const { supabase } = await getUserOrRedirect();
+  const { error } = await supabase.rpc("remove_household_meal", { p_log_id: logId });
   if (error) return { error: error.message };
-
-  // Roll back the corresponding plan entry, if any. Only flip when:
-  //  - the log had a slot + recipe + date (custom-name logs aren't
-  //    tied to a plan entry)
-  //  - the plan entry is currently "logged" (don't override "skipped"
-  //    or any other status the user may have set explicitly)
-  if (log?.slot && log.recipe_id && log.logged_at) {
-    const date = log.logged_at.slice(0, 10);
-    await supabase
-      .from("meal_plan_entries")
-      .update({ status: "planned" })
-      .eq("user_id", user.id)
-      .eq("date", date)
-      .eq("slot", log.slot)
-      .eq("recipe_id", log.recipe_id)
-      .eq("status", "logged");
-  }
-
-  revalidatePath("/today");
-  revalidatePath("/plan");
-  revalidatePath("/stats");
-  // Removing a log can flip a plan entry back to "planned" + restore
-  // its place on the shop list, so refresh /shop too.
-  revalidatePath("/shop");
+  refreshMeals(); return { ok: true as const };
 }
-
-// Backwards-compatible alias for older imports.
 export const undoLog = removeMealLog;

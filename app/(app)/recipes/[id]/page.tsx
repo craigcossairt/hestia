@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { H, Body, Btn, Label, Mono, FoodImage } from "@/components/ds";
+import { Body, Btn, Label, Mono, FoodImage } from "@/components/ds";
 import { createClient } from "@/lib/supabase/server";
 import { IngredientList } from "@/components/recipe/ingredient-list";
 import { StarRating } from "@/components/recipe/star-rating";
@@ -91,7 +91,9 @@ export default async function RecipeDetailPage({
         <div className="absolute inset-0 bg-gradient-to-t from-ink/70 to-transparent" />
         <div className="absolute bottom-0 left-0 right-0 p-6 md:p-12 flex flex-col gap-2 max-w-5xl mx-auto">
           <Label className="text-paper/80">
-            {recipe.tags?.[0] ?? "recipe"}
+            {(recipe.tags ?? []).find(
+              (tag: string) => !tag.startsWith("household-size:"),
+            ) ?? "recipe"}
           </Label>
           <h1 className="font-display text-paper text-[40px] md:text-[56px] font-medium leading-[1.05] tracking-[-1px]">
             {recipe.name}

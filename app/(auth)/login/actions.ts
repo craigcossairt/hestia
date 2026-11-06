@@ -2,6 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { isEmailAllowed } from "@/lib/auth/allowlist";
 
 // Optional friends-and-family allowlist. When SIGNUP_ALLOWLIST is set,
 // only the listed emails can request a magic code. Everyone else gets
@@ -12,14 +13,7 @@ import { createClient } from "@/lib/supabase/server";
 //
 // Unset / empty → fully open sign-up (the original behaviour).
 function isAllowlisted(email: string): boolean {
-  const raw = process.env.SIGNUP_ALLOWLIST?.trim();
-  if (!raw) return true;
-  const allowed = raw
-    .split(",")
-    .map((e) => e.trim().toLowerCase())
-    .filter(Boolean);
-  if (allowed.length === 0) return true;
-  return allowed.includes(email.trim().toLowerCase());
+  return isEmailAllowed(email);
 }
 
 // Send an OTP code (NOT a magic link). Skipping emailRedirectTo tells Supabase
@@ -65,6 +59,7 @@ export async function verifyOtp(_prev: unknown, formData: FormData) {
   if (!email || !token) {
     return { step: "code" as const, email: email ?? "", error: "Code is required." };
   }
+  if (!isEmailAllowed(email)) return { step: "email" as const, error: "This household is private." };
 
   const supabase = await createClient();
 

@@ -22,7 +22,8 @@ export function LibraryTabs() {
       {TABS.map((t) => (
         <Link
           key={t.id}
-          href={`${pathname}?tab=${t.id}`}
+          href={(() => { const next = new URLSearchParams(params.toString()); next.set("tab", t.id); next.delete("page"); return `${pathname}?${next}`; })()}
+          aria-current={active === t.id ? "page" : undefined}
           scroll={false}
           className={cn(
             "px-4 py-1.5 rounded-thumb font-sans text-[13px] transition-colors",

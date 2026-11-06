@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Icon } from "@/components/ds";
 import { Drawer } from "@/components/ds/drawer";
-import { signOut } from "@/app/(auth)/login/actions";
+import { LogoutForm } from "@/components/shell/logout-form";
 import { ThemeToggle } from "./theme-toggle";
 import {
   PRIMARY_NAV,
@@ -65,7 +65,7 @@ export function TabBar({ initialDark }: TabBarProps) {
         </button>
       </nav>
 
-      <Drawer open={moreOpen} onClose={() => setMoreOpen(false)} side="bottom">
+      <Drawer open={moreOpen} onClose={() => setMoreOpen(false)} side="bottom" title="More navigation">
         <MoreSheetContent
           pathname={pathname}
           initialDark={initialDark}
@@ -81,6 +81,7 @@ function TabLink({ item, pathname }: { item: NavItem; pathname: string }) {
   return (
     <Link
       href={item.href}
+      aria-current={active ? "page" : undefined}
       className={cn(
         "flex flex-col items-center justify-center gap-1 py-2.5 transition-colors",
         active ? "text-ink" : "text-ink-3",
@@ -135,7 +136,7 @@ function MoreSheetContent({
 
       <div className="flex items-center justify-between mt-4 pt-3 border-t border-ink-l/50">
         <ThemeToggle initialDark={initialDark} />
-        <form action={signOut}>
+        <LogoutForm>
           <button
             type="submit"
             className="flex items-center gap-2 px-3 h-9 rounded-thumb text-ink-3 hover:text-danger hover:bg-paper-3 transition-colors text-[13px] font-sans"
@@ -143,7 +144,7 @@ function MoreSheetContent({
             <Icon name="logout" size={16} />
             <span>Sign out</span>
           </button>
-        </form>
+        </LogoutForm>
       </div>
     </div>
   );
@@ -162,6 +163,7 @@ function SheetLink({
   return (
     <Link
       href={item.href}
+      aria-current={active ? "page" : undefined}
       onClick={onSelect}
       className={cn(
         "flex items-center gap-3 px-3 py-3 rounded-thumb font-sans text-[15px] transition-colors",

@@ -5,7 +5,7 @@
 
 import { z } from "zod";
 import { RecipeSchema } from "./recipe";
-import { withBaseSystem } from "./system";
+import { withBaseSystem, nutritionModeInstruction } from "./system";
 import type { FamilyMemberForRecipe } from "./recipe";
 
 export type PlanSlot =
@@ -75,6 +75,7 @@ export const PlanWeekSchema = z.object({
 export type PlanWeekResult = z.infer<typeof PlanWeekSchema>;
 
 interface PlanWeekArgs {
+  nutrition_tracking?: boolean;
   // ISO YYYY-MM-DD for each day to plan, in order. Drives the date column.
   week_dates: string[];
   // Which slots to fill on each day. Always includes 'dinner'.
@@ -144,6 +145,7 @@ Output rules:
 - Honest macros — per-serving, not per-batch.
 
 Constraints:
+${nutritionModeInstruction(args.nutrition_tracking)}
 ${args.dietary_restrictions.length ? `- Respect dietary preferences: ${args.dietary_restrictions.join(", ")}.` : ""}
 ${args.household_allergies.length ? `- ALLERGIES — NEVER include: ${args.household_allergies.join(", ")}. Hard rule across the household.` : ""}
 ${args.household_dislikes.length ? `- Avoid these disliked foods when reasonable: ${args.household_dislikes.join(", ")}.` : ""}

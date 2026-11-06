@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { Plus } from "lucide-react";
-import { AddPantryModal } from "./add-pantry-modal";
+import dynamic from "next/dynamic";
+const AddPantryModal = dynamic(() => import("./add-pantry-modal").then((m) => m.AddPantryModal));
 import type { PantryLocation } from "@/lib/types/database";
 
 export function AddPantryFab({ defaultLocation }: { defaultLocation: PantryLocation }) {
@@ -17,11 +18,11 @@ export function AddPantryFab({ defaultLocation }: { defaultLocation: PantryLocat
         <Plus size={16} strokeWidth={2} />
         Add item
       </button>
-      <AddPantryModal
+      {open && <AddPantryModal
         open={open}
         onClose={() => setOpen(false)}
         defaultLocation={defaultLocation}
-      />
+      />}
     </>
   );
 }

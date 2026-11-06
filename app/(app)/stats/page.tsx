@@ -1,3 +1,4 @@
+import { addDays, dateInTimeZone, dayBoundsUtc, normalizeTimeZone } from "@/lib/dates";
 import { redirect } from "next/navigation";
 import { H, Body, Label, Card, Mono, Stat } from "@/components/ds";
 import { createClient, isSupabaseConfigured } from "@/lib/supabase/server";
@@ -6,18 +7,12 @@ import { WeightChart } from "@/components/stats/weight-chart";
 import { MemberSwitcher } from "@/components/family/member-switcher";
 import type { FamilyMember } from "@/lib/family";
 
-const WEEKDAY_FMT = new Intl.DateTimeFormat("en-US", { weekday: "short" });
-
-function lastNDays(n: number) {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
+const WEEKDAY_FMT = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: "UTC" });
+function lastNDays(n: number, timeZone: string) {
+  const today = dateInTimeZone(new Date(), timeZone);
   return Array.from({ length: n }, (_, i) => {
-    const d = new Date(today);
-    d.setDate(today.getDate() - (n - 1 - i));
-    return {
-      date: d.toISOString().slice(0, 10),
-      weekday: WEEKDAY_FMT.format(d).toLowerCase(),
-    };
+    const date = addDays(today, -(n - 1 - i));
+    return { date, weekday: WEEKDAY_FMT.format(new Date(date + "T12:00:00Z")).toLowerCase() };
   });
 }
 
@@ -36,7 +31,7 @@ export default async function StatsPage({
   const { data: profile } = await supabase
     .from("profiles")
     .select(
-      "name, kcal_target, protein_target, family_json, onboarded_at",
+      "name, kcal_target, protein_target, family_json, onboarded_at, timezone, nutrition_tracking",
     )
     .eq("id", user.id)
     .maybeSingle();
@@ -54,20 +49,15 @@ export default async function StatsPage({
 
   const subjectName = viewedMember?.name ?? profile.name ?? "you";
   const subjectKcalTarget =
-    viewedMember?.kcal_target ?? profile.kcal_target ?? 0;
+    (viewedMember ? viewedMember.kcal_target : profile.kcal_target) ?? 0;
   const subjectProteinTarget =
-    viewedMember?.protein_target ?? profile.protein_target ?? 0;
+    (viewedMember ? viewedMember.protein_target : profile.protein_target) ?? 0;
 
-  const days = lastNDays(7);
+  const timeZone = normalizeTimeZone(profile.timezone);
+  const days = lastNDays(7, timeZone);
   const fromDay = days[0].date;
-  const toDay = new Date();
-  toDay.setHours(23, 59, 59, 999);
-  const toIso = toDay.toISOString();
-
-  // Fetch a wider window for the weight chart (last 90 days).
-  const ninetyDaysAgo = new Date(Date.now() - 90 * 86400_000)
-    .toISOString()
-    .slice(0, 10);
+  const toIso = dayBoundsUtc(days[6].date, timeZone).end;
+  const ninetyDaysAgo = addDays(days[6].date, -90);
 
   let weightsResData: Array<{ logged_at: string; value_kg: number }> | null = null;
   try {
@@ -75,7 +65,7 @@ export default async function StatsPage({
       .from("weight_logs")
       .select("logged_at, value_kg")
       .eq("user_id", user.id)
-      .gte("logged_at", `${ninetyDaysAgo}T00:00:00`)
+      .gte("logged_at", dayBoundsUtc(ninetyDaysAgo, timeZone).start)
       .order("logged_at", { ascending: true });
     query = viewedMember
       ? query.eq("family_member_id", viewedMember.id)
@@ -126,8 +116,8 @@ export default async function StatsPage({
     .from("meal_logs")
     .select("logged_at, kcal, protein")
     .eq("user_id", user.id)
-    .gte("logged_at", `${fromDay}T00:00:00`)
-    .lte("logged_at", toIso);
+    .gte("logged_at", dayBoundsUtc(fromDay, timeZone).start)
+    .lt("logged_at", toIso);
   logsQuery = viewedMember
     ? logsQuery.eq("family_member_id", viewedMember.id)
     : logsQuery.is("family_member_id", null);
@@ -154,25 +144,31 @@ export default async function StatsPage({
   const logs = (logsRes.data ?? []) as LogRow[];
 
   const dayPoints = days.map((d) => {
-    const dayLogs = logs.filter((l) => l.logged_at.startsWith(d.date));
+    const dayLogs = logs.filter((l) => dateInTimeZone(l.logged_at, timeZone) === d.date);
     return {
       ...d,
+      count: dayLogs.length,
+      unknownKcal: dayLogs.some((l) => l.kcal == null),
+      unknownProtein: dayLogs.some((l) => l.protein == null),
       kcal: dayLogs.reduce((a, l) => a + (l.kcal ?? 0), 0),
       protein: dayLogs.reduce((a, l) => a + (l.protein ?? 0), 0),
     };
   });
 
-  const daysWithLogs = dayPoints.filter((d) => d.kcal > 0).length;
-  const avgKcal = daysWithLogs
+  const daysWithLogs = dayPoints.filter((d) => d.count > 0).length;
+  const knownDays = dayPoints.filter((d) => d.count > 0 && !d.unknownKcal);
+  const proteinDays = dayPoints.filter((d) => d.count > 0 && !d.unknownProtein);
+  const nutritionTracking = viewedMember ? Boolean(viewedMember.kcal_target) : profile.nutrition_tracking !== false;
+  const avgKcal = knownDays.length
     ? Math.round(
-        dayPoints.filter((d) => d.kcal > 0).reduce((a, d) => a + d.kcal, 0) /
-          daysWithLogs,
+        knownDays.reduce((a, d) => a + d.kcal, 0) /
+          knownDays.length,
       )
     : 0;
-  const avgProtein = daysWithLogs
+  const avgProtein = proteinDays.length
     ? Math.round(
-        dayPoints.filter((d) => d.kcal > 0).reduce((a, d) => a + d.protein, 0) /
-          daysWithLogs,
+        proteinDays.reduce((a, d) => a + d.protein, 0) /
+          proteinDays.length,
       )
     : 0;
 
@@ -185,7 +181,7 @@ export default async function StatsPage({
   // Streak: consecutive days (back from today) with at least one logged meal.
   let streak = 0;
   for (let i = dayPoints.length - 1; i >= 0; i--) {
-    if (dayPoints[i].kcal > 0) streak++;
+    if (dayPoints[i].count > 0) streak++;
     else break;
   }
 
@@ -214,12 +210,12 @@ export default async function StatsPage({
       </header>
 
       <section className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <KpiCard label="avg kcal" value={avgKcal || "—"} sub={`target ${subjectKcalTarget}`} />
-        <KpiCard
+        {nutritionTracking && <KpiCard label="avg kcal" value={avgKcal || "—"} sub={`target ${subjectKcalTarget}`} />}
+        {nutritionTracking && <KpiCard
           label="avg protein"
           value={avgProtein ? `${avgProtein}g` : "—"}
           sub={`target ${subjectProteinTarget}g`}
-        />
+        />}
         <KpiCard
           label="days logged"
           value={`${daysWithLogs}/7`}
@@ -234,7 +230,7 @@ export default async function StatsPage({
         )}
       </section>
 
-      <section className="grid md:grid-cols-2 gap-6">
+      {nutritionTracking && <section className="grid md:grid-cols-2 gap-6">
         <Card className="p-5 flex flex-col gap-4">
           <div className="flex items-baseline justify-between">
             <Label accent>kcal per day</Label>
@@ -246,7 +242,7 @@ export default async function StatsPage({
           <Label accent>protein per day</Label>
           <WeekBars days={dayPoints} target={subjectProteinTarget} metric="protein" />
         </Card>
-      </section>
+      </section>}
 
       <section>
         <Card className="p-5 flex flex-col gap-4">
@@ -310,7 +306,8 @@ export default async function StatsPage({
         </section>
       )}
 
-      {dayPoints.every((d) => d.kcal === 0) ? (
+      {dayPoints.some((d) => d.unknownKcal || d.unknownProtein) && <Body size="sm" dim>Some meals have unknown nutrition. Daily bars show known amounts only; averages exclude incomplete days.</Body>}
+      {dayPoints.every((d) => d.count === 0) ? (
         <Card className="p-6 flex flex-col gap-2 border-dashed">
           <Label>no data yet</Label>
           <Body size="sm" dim>

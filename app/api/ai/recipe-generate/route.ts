@@ -1,3 +1,4 @@
+import { nutritionContext } from "@/lib/ai/nutrition-context";
 import { NextResponse, type NextRequest } from "next/server";
 import { generateObject } from "ai";
 import { z } from "zod";
@@ -39,7 +40,7 @@ export async function POST(req: NextRequest) {
       supabase
         .from("profiles")
         .select(
-          "dietary_restrictions, allergies, disliked_foods, medical_conditions, goal, protein_target, family_json",
+          "dietary_restrictions, allergies, disliked_foods, medical_conditions, nutrition_tracking, goal, protein_target, family_json",
         )
         .eq("id", user.id)
         .maybeSingle(),
@@ -93,8 +94,7 @@ export async function POST(req: NextRequest) {
           disliked_foods,
           medical_conditions,
           pantry_hints: (pantry ?? []).map((p: { name: string }) => p.name),
-          goal: profile?.goal ?? undefined,
-          protein_target: profile?.protein_target ?? undefined,
+          ...nutritionContext(profile),
           household_size: 1 + family.length,
           family: family.map((f) => ({
             name: f.name,

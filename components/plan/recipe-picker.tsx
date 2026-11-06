@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { Dialog, H, Body, Btn, Label, Mono } from "@/components/ds";
 import { setPlanSlot } from "@/app/(app)/plan/actions";
 import { createClient } from "@/lib/supabase/client";
@@ -22,43 +22,32 @@ interface RecipePickerProps {
   slot: Slot;
 }
 
-export function RecipePicker({ open, onClose, date, slot }: RecipePickerProps) {
+export function RecipePicker(props: RecipePickerProps) {
+  return props.open ? <RecipePickerSession {...props} /> : null;
+}
+function RecipePickerSession({ open, onClose, date, slot }: RecipePickerProps) {
   const [recipes, setRecipes] = useState<RecipeRow[]>([]);
   const [query, setQuery] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!open) return;
     let active = true;
-    setLoading(true);
-    const supabase = createClient();
-    supabase
-      .from("recipes")
-      .select("id, name, kcal, protein, time_min, tags")
-      .order("created_at", { ascending: false })
-      .limit(80)
-      .then(({ data, error: err }) => {
-        if (!active) return;
-        if (err) setError(err.message);
-        else setRecipes(data ?? []);
-        setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [open]);
-
-  const filtered = useMemo(() => {
-    if (!query.trim()) return recipes;
-    const q = query.toLowerCase();
-    return recipes.filter(
-      (r) =>
-        r.name.toLowerCase().includes(q) ||
-        (r.tags ?? []).some((t) => t.toLowerCase().includes(q)),
-    );
-  }, [recipes, query]);
+    const timer = setTimeout(async () => {
+      setLoading(true);
+      let request = createClient().from("recipes").select("id, name, kcal, protein, time_min, tags")
+        .order("created_at", { ascending: false }).limit(80);
+      if (query.trim()) request = request.ilike("name", "%" + query.trim().replace(/[%_\\\\]/g, "\\\\$&") + "%");
+      const { data, error: fetchError } = await request;
+      if (!active) return;
+      setError(fetchError?.message ?? null);
+      setRecipes(data ?? []);
+      setLoading(false);
+    }, 200);
+    return () => { active = false; clearTimeout(timer); };
+  }, [query]);
+  const filtered = recipes;
 
   function pick(id: string) {
     start(async () => {
@@ -73,7 +62,7 @@ export function RecipePicker({ open, onClose, date, slot }: RecipePickerProps) {
       <div className="p-6 flex flex-col gap-4">
         <div className="flex items-center justify-between">
           <Label>
-            {slot} · {new Date(date).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}
+            {slot} · {new Date(`${date}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" })}
           </Label>
           <button onClick={onClose} className="text-ink-3 hover:text-ink text-[13px]">
             Close
@@ -84,6 +73,7 @@ export function RecipePicker({ open, onClose, date, slot }: RecipePickerProps) {
         </H>
         <input
           type="text"
+          aria-label="Search recipes"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search recipes…"

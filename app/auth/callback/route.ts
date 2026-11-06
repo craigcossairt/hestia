@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
+import { isEmailAllowed } from "@/lib/auth/allowlist";
 
 // Supabase calls back to /auth/callback?code=... after the magic link is clicked.
 // Exchange the code for a session, then route to onboarding or today.
@@ -49,6 +50,11 @@ export async function GET(request: NextRequest) {
   const {
     data: { user },
   } = await supabase.auth.getUser();
+  if (!user || !isEmailAllowed(user.email)) {
+    await supabase.auth.signOut();
+    response.headers.set("location", `${origin}/login?error=private_household`);
+    return response;
+  }
   if (user) {
     const { data: profile } = await supabase
       .from("profiles")

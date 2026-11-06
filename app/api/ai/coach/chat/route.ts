@@ -1,3 +1,4 @@
+import { nutritionContext } from "@/lib/ai/nutrition-context";
 import { type NextRequest } from "next/server";
 import { convertToModelMessages, streamText, type UIMessage } from "ai";
 import { createClient } from "@/lib/supabase/server";
@@ -6,6 +7,7 @@ import { getXai, MODELS } from "@/lib/ai/grok";
 import { coachSystemPrompt } from "@/lib/ai/prompts/coach";
 import { buildProgramContext } from "@/lib/programs";
 import type { FamilyMember } from "@/lib/family";
+import { dateInTimeZone, dayBoundsUtc, normalizeTimeZone } from "@/lib/dates";
 
 export const maxDuration = 30;
 
@@ -23,20 +25,23 @@ export async function POST(req: NextRequest) {
   const quota = await checkAiQuota(supabase, user.id);
   if (!quota.ok && quota.response) return quota.response;
 
-  const today = new Date().toISOString().slice(0, 10);
-  const [{ data: profile }, { data: logs }, { data: pantry }] = await Promise.all([
-    supabase
+  const { data: profile } = await supabase
       .from("profiles")
       .select(
-        "name, goal, kcal_target, protein_target, carbs_target, fat_target, dietary_restrictions, allergies, disliked_foods, medical_conditions, active_programs, family_json",
+        "name, nutrition_tracking, timezone, goal, kcal_target, protein_target, carbs_target, fat_target, dietary_restrictions, allergies, disliked_foods, medical_conditions, active_programs, family_json",
       )
       .eq("id", user.id)
-      .maybeSingle(),
+      .maybeSingle();
+  const timezone = normalizeTimeZone(profile?.timezone);
+  const bounds = dayBoundsUtc(dateInTimeZone(new Date(), timezone), timezone);
+  const [{ data: logs }, { data: pantry }] = await Promise.all([
     supabase
       .from("meal_logs")
       .select("custom_name, recipes:recipe_id(name)")
       .eq("user_id", user.id)
-      .gte("logged_at", `${today}T00:00:00`)
+      .gte("logged_at", bounds.start)
+      .lt("logged_at", bounds.end)
+      .is("family_member_id", null)
       .order("logged_at", { ascending: false })
       .limit(10),
     supabase.from("pantry_items").select("name").eq("user_id", user.id).limit(40),
@@ -66,11 +71,7 @@ export async function POST(req: NextRequest) {
     model: xai(MODELS.fast),
     system: coachSystemPrompt({
       name: profile?.name ?? null,
-      goal: profile?.goal ?? null,
-      kcal_target: profile?.kcal_target ?? null,
-      protein_target: profile?.protein_target ?? null,
-      carbs_target: profile?.carbs_target ?? null,
-      fat_target: profile?.fat_target ?? null,
+      ...nutritionContext(profile),
       dietary_restrictions: profile?.dietary_restrictions ?? [],
       allergies: profile?.allergies ?? [],
       disliked_foods: profile?.disliked_foods ?? [],

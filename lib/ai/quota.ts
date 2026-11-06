@@ -38,10 +38,7 @@ export interface QuotaResult {
 // should call this immediately after the auth check and before any
 // AI work / DB writes.
 //
-// If the increment fails (e.g. table missing, network blip), we log
-// and let the request through — failing closed would brick the app
-// for everyone if Supabase has a hiccup, and the worst case of
-// failing open is one extra AI call.
+// A failed quota read pauses paid AI work while the rest of the app remains usable.
 export async function checkAiQuota(
   supabase: SupabaseClient,
   userId: string,
@@ -53,10 +50,11 @@ export async function checkAiQuota(
       p_user_id: userId,
     });
     if (error) throw error;
-    used = typeof data === "number" ? data : 0;
+    if (typeof data !== "number" || !Number.isFinite(data)) throw new Error("Invalid quota response");
+    used = data;
   } catch (err) {
-    console.warn("ai-quota: increment failed, allowing request", err);
-    return { ok: true, used: 0, limit };
+    console.warn("ai-quota: increment failed", err);
+    return { ok: false, used: 0, limit, response: NextResponse.json({ error: "AI is temporarily unavailable. Your saved meals are still available; try again shortly." }, { status: 503 }) };
   }
 
   if (used > limit) {

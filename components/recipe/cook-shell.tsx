@@ -14,7 +14,7 @@ import {
   Camera,
   Check,
 } from "lucide-react";
-import { Btn, H, Body, Label, Mono, Chip } from "@/components/ds";
+import { Btn, H, Body, Label, Mono, Chip, Dialog } from "@/components/ds";
 import {
   matchIngredientsInStep,
   formatIngredientChip,
@@ -22,12 +22,21 @@ import {
 import { useCookTimer } from "@/lib/recipes/use-cook-timer";
 import { uploadRecipePhoto } from "@/app/(app)/recipes/actions";
 import type { Ingredient, Step } from "@/lib/types/database";
+import type { Slot } from "@/lib/types/database";
+import { CookingCompletionDialog } from "./cooking-completion-dialog";
 
 interface CookShellProps {
   recipeId: string;
   recipeName: string;
   steps: Step[];
   ingredients: Ingredient[];
+  servings: number;
+  members: Array<{ id: string; name: string }>;
+  profileName: string;
+  planEntryId: string | null;
+  initialDate: string;
+  initialSlot: Slot;
+  timezone: string;
 }
 
 export function CookShell({
@@ -35,6 +44,7 @@ export function CookShell({
   recipeName,
   steps,
   ingredients,
+  servings, members, profileName, planEntryId, initialDate, initialSlot, timezone,
 }: CookShellProps) {
   const router = useRouter();
   const [i, setI] = useState(0);
@@ -44,6 +54,8 @@ export function CookShell({
   // post-cook overlay where they can optionally upload a photo of the
   // finished plate to replace the recipe's photo.
   const [finished, setFinished] = useState(false);
+  const [showPhoto, setShowPhoto] = useState(false);
+  const cookingRequestId = useRef<string | null>(null);
 
   // Cache the per-step ingredient matches so flipping pages stays
   // instant — matching is O(steps × ingredients × text length) which
@@ -53,7 +65,7 @@ export function CookShell({
     [steps, ingredients],
   );
   const matchedForCurrent = step ? stepIngredients[i] : [];
-  const { remaining, running, toggle } = useCookTimer({
+  const { remaining, running, toggle, reset, timers, toggleStep, resetStep } = useCookTimer({
     recipeId,
     stepIndex: i,
     timerSec: step?.timer_sec,
@@ -90,6 +102,15 @@ export function CookShell({
         </div>
         <div className="w-12" />
       </header>
+
+      {timers.length > 0 ? <aside aria-label="Cook timers" className="mx-auto w-full max-w-3xl px-6 pt-4 flex flex-col gap-2">
+        {timers.map((timer) => <div key={timer.stepIndex} className="flex flex-wrap gap-2 items-center justify-between rounded-thumb border border-ink-l bg-card px-3 py-2">
+          <button type="button" onClick={() => setI(timer.stepIndex)} className="min-h-11 text-sm underline underline-offset-2">Step {timer.stepIndex + 1}</button>
+          <span className="font-mono tabular-nums" role={timer.completed ? "status" : undefined}>{timer.completed ? "Timer finished" : `${Math.floor(timer.remaining / 60)}:${String(timer.remaining % 60).padStart(2, "0")}`}</span>
+          <div className="flex gap-2">{!timer.completed ? <Btn size="sm" onClick={() => toggleStep(timer.stepIndex, timer.durationSec)}>{timer.running ? "Pause" : "Resume"}</Btn> : null}<Btn size="sm" onClick={() => resetStep(timer.stepIndex)}>{timer.completed ? "Dismiss" : "Cancel"}</Btn></div>
+        </div>)}
+        <p className="text-xs text-ink-3">Timers continue across steps. Reopening this recipe restores the countdown; alerts may wait until the app is active.</p>
+      </aside> : null}
 
       <section className="flex-1 flex flex-col items-center justify-center px-8 md:px-16 py-12 text-center max-w-3xl mx-auto w-full gap-8">
         <H size="md" className="text-ink-3">
@@ -128,6 +149,7 @@ export function CookShell({
             >
               {running ? <Pause size={18} /> : <Play size={18} />}
             </button>
+            {remaining <= 0 ? <Btn size="sm" onClick={reset}>Reset timer</Btn> : null}
           </div>
         ) : null}
 
@@ -136,6 +158,7 @@ export function CookShell({
             <button
               type="button"
               onClick={() => setShowAllIngredients((v) => !v)}
+              aria-expanded={showAllIngredients}
               className="w-full flex items-center justify-between px-4 py-3 text-ink-3 hover:text-ink hover:bg-paper-2 transition-colors"
             >
               <span className="font-mono text-[10.5px] uppercase tracking-wider">
@@ -203,7 +226,8 @@ export function CookShell({
         )}
       </footer>
 
-      {finished ? (
+      {finished && !showPhoto ? <CookingCompletionDialog recipeId={recipeId} servings={servings} members={members} profileName={profileName} planEntryId={planEntryId} initialDate={initialDate} initialSlot={initialSlot} timezone={timezone} requestIdRef={cookingRequestId} onClose={() => setFinished(false)} onContinue={() => setShowPhoto(true)} /> : null}
+      {finished && showPhoto ? (
         <FinishOverlay
           recipeId={recipeId}
           onClose={() => router.push(`/recipes/${recipeId}`)}
@@ -273,8 +297,8 @@ function FinishOverlay({
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-paper/95 backdrop-blur-sm flex items-center justify-center px-6 py-10">
-      <div className="max-w-md w-full flex flex-col items-center gap-6 text-center">
+    <Dialog open onClose={() => { if (!pending) onClose(); }} title="Optional photo of your meal">
+      <div className="w-full p-6 flex flex-col items-center gap-6 text-center">
         <Label>finished cooking</Label>
         <H size="lg">Nice work.</H>
         <Body size="sm" dim>
@@ -365,6 +389,6 @@ function FinishOverlay({
           </Body>
         ) : null}
       </div>
-    </div>
+    </Dialog>
   );
 }

@@ -36,6 +36,7 @@ export function PlannedMealCard({
   photoUrl,
 }: PlannedMealCardProps) {
   const [pending, start] = useTransition();
+  const [error, setError] = useState<string | null>(null);
   return (
     <Card className="overflow-hidden flex flex-col">
       <Link href={`/recipes/${recipeId}`}>
@@ -84,7 +85,9 @@ export function PlannedMealCard({
               disabled={pending}
               onClick={() =>
                 start(async () => {
-                  await logPlannedMeal(planEntryId);
+                  setError(null);
+                  try { const result = await logPlannedMeal(planEntryId); if (result?.error) setError(result.error); }
+                  catch { setError("Could not log this meal. Please retry."); }
                 })
               }
             >
@@ -96,7 +99,9 @@ export function PlannedMealCard({
               disabled={pending}
               onClick={() =>
                 start(async () => {
-                  await skipPlannedMeal(planEntryId);
+                  setError(null);
+                  try { const result = await skipPlannedMeal(planEntryId); if (result?.error) setError(result.error); }
+                  catch { setError("Could not skip this meal. Please retry."); }
                 })
               }
             >
@@ -104,6 +109,7 @@ export function PlannedMealCard({
             </Btn>
           </div>
         ) : null}
+        {error && <p role="alert" className="text-sm text-danger">{error}</p>}
       </div>
     </Card>
   );
@@ -130,6 +136,7 @@ export function LoggedSlotCard({
   protein,
 }: LoggedSlotCardProps) {
   const [pending, start] = useTransition();
+  const [error, setError] = useState<string | null>(null);
   return (
     <Card className="p-4 flex flex-col gap-2 min-h-[180px] justify-between">
       <div className="flex items-center justify-between">
@@ -158,13 +165,16 @@ export function LoggedSlotCard({
           disabled={pending}
           onClick={() =>
             start(async () => {
-              await removeMealLog(logId);
+              setError(null);
+                  try { const result = await removeMealLog(logId); if (result?.error) setError(result.error); }
+                  catch { setError("Could not remove this log. Please retry."); }
             })
           }
         >
           <X size={13} strokeWidth={1.8} />
           Remove
         </Btn>
+        {error && <p role="alert" className="text-sm text-danger">{error}</p>}
       </div>
     </Card>
   );
@@ -175,6 +185,8 @@ interface EmptyMealCardProps {
   time?: string;
   familyMemberId?: string | null;
   scopeLabel?: string;
+  date?: string;
+  timeZone?: string;
 }
 
 export function EmptyMealCard({
@@ -182,6 +194,8 @@ export function EmptyMealCard({
   time,
   familyMemberId,
   scopeLabel,
+  date,
+  timeZone,
 }: EmptyMealCardProps) {
   const [open, setOpen] = useState(false);
   return (
@@ -208,6 +222,8 @@ export function EmptyMealCard({
         defaultSlot={slot as Slot}
         familyMemberId={familyMemberId ?? null}
         scopeLabel={scopeLabel}
+        date={date}
+        timeZone={timeZone}
       />
     </>
   );
@@ -217,9 +233,13 @@ export function EmptyMealCard({
 export function LogAnythingButton({
   familyMemberId,
   scopeLabel,
+  date,
+  timeZone,
 }: {
   familyMemberId?: string | null;
   scopeLabel?: string;
+  date?: string;
+  timeZone?: string;
 } = {}) {
   const [open, setOpen] = useState(false);
   return (
@@ -232,6 +252,8 @@ export function LogAnythingButton({
         onClose={() => setOpen(false)}
         familyMemberId={familyMemberId ?? null}
         scopeLabel={scopeLabel}
+        date={date}
+        timeZone={timeZone}
       />
     </>
   );
@@ -240,19 +262,17 @@ export function LogAnythingButton({
 // Inline "remove" affordance on the "logged today" list rows.
 export function RemoveLogButton({ logId }: { logId: string }) {
   const [pending, start] = useTransition();
+  const [error, setError] = useState<string | null>(null);
   return (
-    <button
-      type="button"
-      disabled={pending}
-      onClick={() =>
-        start(async () => {
-          await removeMealLog(logId);
-        })
-      }
-      aria-label="remove log"
-      className="text-ink-3 hover:text-danger transition-colors disabled:opacity-50 p-1"
-    >
-      <X size={13} strokeWidth={1.8} />
-    </button>
+    <div className="flex flex-col items-end">
+      <button type="button" disabled={pending} onClick={() => start(async () => {
+        setError(null);
+        try { const result = await removeMealLog(logId); if (result?.error) setError(result.error); }
+        catch { setError("Could not remove this log. Please retry."); }
+      })} aria-label="Remove meal log" className="text-ink-3 hover:text-danger disabled:opacity-50 min-w-11 min-h-11 flex items-center justify-center">
+        <X size={18} strokeWidth={1.8} />
+      </button>
+      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
+    </div>
   );
 }

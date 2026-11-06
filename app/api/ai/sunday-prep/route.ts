@@ -1,3 +1,4 @@
+import { nutritionContext } from "@/lib/ai/nutrition-context";
 import { NextResponse, type NextRequest } from "next/server";
 import { generateObject } from "ai";
 import { z } from "zod";
@@ -31,7 +32,7 @@ export async function POST(req: NextRequest) {
   const [{ data: profile }, { data: pantry }] = await Promise.all([
     supabase
       .from("profiles")
-      .select("goal, protein_target, dietary_restrictions")
+      .select("nutrition_tracking, goal, protein_target, dietary_restrictions")
       .eq("id", user.id)
       .maybeSingle(),
     supabase.from("pantry_items").select("name").eq("user_id", user.id).limit(40),
@@ -43,8 +44,7 @@ export async function POST(req: NextRequest) {
       model: xai(MODELS.fast),
       schema: SundayPrepSchema,
       prompt: sundayPrepPrompt({
-        goal: profile?.goal ?? null,
-        protein_target: profile?.protein_target ?? null,
+        ...nutritionContext(profile),
         dietary_restrictions: profile?.dietary_restrictions ?? [],
         pantry_hints: (pantry ?? []).map((p: { name: string }) => p.name),
         user_request: parsed.data.user_request,

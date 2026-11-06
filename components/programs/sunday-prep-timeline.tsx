@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Sparkles } from "lucide-react";
-import { Btn, Body, Card, Label, Mono, H } from "@/components/ds";
+import { Btn, Body, Card, Label, Mono } from "@/components/ds";
 import type { SundayPrepPlan } from "@/lib/ai/prompts/sunday-prep";
 
 const LANE_COLORS: Record<string, string> = {

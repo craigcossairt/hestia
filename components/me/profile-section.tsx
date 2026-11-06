@@ -36,18 +36,18 @@ export function ProfileSection({
   profile,
   scope = { kind: "user" },
 }: ProfileSectionProps) {
-  const ft = profile.height_cm ? cmToFtIn(profile.height_cm).ft : 5;
-  const inches = profile.height_cm ? cmToFtIn(profile.height_cm).in : 10;
-  const lb = profile.weight_kg ? kgToLb(profile.weight_kg) : 165;
+  const ft = profile.height_cm ? cmToFtIn(profile.height_cm).ft : "";
+  const inches = profile.height_cm ? cmToFtIn(profile.height_cm).in : "";
+  const lb = profile.weight_kg ? kgToLb(profile.weight_kg) : "";
 
   const [name, setName] = useState(profile.name ?? "");
-  const [sex, setSex] = useState<Sex>(profile.sex ?? "male");
-  const [age, setAge] = useState<number>(profile.age ?? 30);
-  const [heightFt, setHeightFt] = useState<number>(ft);
-  const [heightIn, setHeightIn] = useState<number>(inches);
-  const [weightLb, setWeightLb] = useState<number>(lb);
-  const [activity, setActivity] = useState<Activity>(profile.activity ?? "moderate");
-  const [goal, setGoal] = useState<Goal>(profile.goal ?? "maintain");
+  const [sex, setSex] = useState<Sex | "">(profile.sex ?? "");
+  const [age, setAge] = useState<number | "">(profile.age ?? "");
+  const [heightFt, setHeightFt] = useState<number | "">(ft);
+  const [heightIn, setHeightIn] = useState<number | "">(inches);
+  const [weightLb, setWeightLb] = useState<number | "">(lb);
+  const [activity, setActivity] = useState<Activity | "">(profile.activity ?? "");
+  const [goal, setGoal] = useState<Goal | "">(profile.goal ?? "");
 
   const [pending, start] = useTransition();
   const [recomputing, startRecompute] = useTransition();
@@ -58,12 +58,12 @@ export function ProfileSection({
     start(async () => {
       const patch = {
         name: name.trim(),
-        sex,
-        age,
-        height_cm: ftInToCm(heightFt, heightIn),
-        weight_kg: lbToKg(weightLb),
-        activity,
-        goal,
+        ...(sex ? { sex } : {}),
+        ...(age !== "" ? { age } : {}),
+        ...(heightFt !== "" && heightIn !== "" ? { height_cm: ftInToCm(heightFt, heightIn) } : {}),
+        ...(weightLb !== "" ? { weight_kg: lbToKg(weightLb) } : {}),
+        ...(activity ? { activity } : {}),
+        ...(goal ? { goal } : {}),
       };
       const result =
         scope.kind === "user"
@@ -105,11 +105,12 @@ export function ProfileSection({
       </Field>
 
       <Field label="sex">
-        <Select<Sex>
+        <Select<Sex | "">
           value={sex}
           onChange={setSex}
           ariaLabel="sex"
           options={[
+            { value: "", label: "Not set" },
             { value: "male", label: "Male" },
             { value: "female", label: "Female" },
             { value: "other", label: "Other" },
@@ -133,26 +134,26 @@ export function ProfileSection({
       </Field>
 
       <Field label="activity">
-        <Select<Activity>
+        <Select<Activity | "">
           value={activity}
           onChange={setActivity}
           ariaLabel="activity"
-          options={ACTIVITIES.map((a) => ({
+          options={[{ value: "" as const, label: "Not set" }, ...ACTIVITIES.map((a) => ({
             value: a,
             label: a.replace("_", " ").replace(/\b\w/g, (c) => c.toUpperCase()),
-          }))}
+          }))]}
         />
       </Field>
 
       <Field label="goal">
-        <Select<Goal>
+        <Select<Goal | "">
           value={goal}
           onChange={setGoal}
           ariaLabel="goal"
-          options={GOALS.map((g) => ({
+          options={[{ value: "" as const, label: "Not set" }, ...GOALS.map((g) => ({
             value: g,
             label: g.replace(/\b\w/g, (c) => c.toUpperCase()),
-          }))}
+          }))]}
         />
       </Field>
 
@@ -198,8 +199,8 @@ function NumberInput({
   suffix,
   width = "w-20",
 }: {
-  value: number;
-  onChange: (n: number) => void;
+  value: number | "";
+  onChange: (n: number | "") => void;
   suffix?: string;
   width?: string;
 }) {
@@ -207,9 +208,12 @@ function NumberInput({
     <div className="flex items-baseline gap-1.5">
       <input
         type="number"
-        inputMode="numeric"
+        inputMode="decimal"
+        min="0"
+        step="any"
+        placeholder="?"
         value={value}
-        onChange={(e) => onChange(Number(e.target.value) || 0)}
+        onChange={(e) => onChange(e.target.value === "" ? "" : Number(e.target.value))}
         className={`bg-transparent text-ink font-mono text-[16px] outline-none text-right [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${width}`}
       />
       {suffix ? (

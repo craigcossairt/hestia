@@ -6,6 +6,7 @@ import { experimental_useObject as useObject } from "@ai-sdk/react";
 import { Sparkles, Plus, Minus, Check } from "lucide-react";
 import { Dialog, H, Body, Btn, Label, Mono } from "@/components/ds";
 import { PlanRefinementSchema } from "@/lib/ai/prompts/refine-plan";
+import { refineDiffWipesPlan } from "@/lib/plans/household-rescale";
 
 interface RefinePlanModalProps {
   open: boolean;
@@ -25,7 +26,10 @@ function dayLabel(date: string): string {
   return DAY_FMT.format(new Date(`${date}T00:00:00`)).toLowerCase();
 }
 
-export function RefinePlanModal({
+export function RefinePlanModal(props: RefinePlanModalProps) {
+  return props.open ? <RefinePlanSession {...props} /> : null;
+}
+function RefinePlanSession({
   open,
   onClose,
   weekStart,
@@ -40,6 +44,7 @@ export function RefinePlanModal({
     added: number;
   } | null>(null);
   const submittedRef = useRef(false);
+  const requestIdRef = useRef<string | null>(null);
   // AbortController for the /refine/apply fetch — mirrors the pattern
   // in StreamingPreviewModal so closing mid-apply doesn't leave a
   // request running for up to 5min on the server.
@@ -59,13 +64,6 @@ export function RefinePlanModal({
   // from deps because the submittedRef guard makes re-invocation safe
   // but wasteful.
   useEffect(() => {
-    if (!open) {
-      submittedRef.current = false;
-      setPhase("streaming");
-      setError(null);
-      setAppliedSummary(null);
-      return;
-    }
     if (submittedRef.current) return;
     submittedRef.current = true;
     submit({
@@ -91,6 +89,7 @@ export function RefinePlanModal({
     // unmounted-or-stale component), and could enqueue duplicate writes
     // server-side.
     if (phase === "applying") return;
+    requestIdRef.current ??= crypto.randomUUID();
     setPhase("applying");
     setError(null);
     applyCtrlRef.current = new AbortController();
@@ -100,7 +99,7 @@ export function RefinePlanModal({
         const res = await fetch("/api/ai/plan-week/refine/apply", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ diff: object }),
+          body: JSON.stringify({ diff: object, user_request: userRequest, request_id: requestIdRef.current }),
           signal,
         });
         const text = await res.text();
@@ -137,6 +136,7 @@ export function RefinePlanModal({
   }
 
   function handleClose() {
+    if (phase === "applying") return;
     if (phase === "streaming") stop();
     applyCtrlRef.current?.abort();
     onClose();
@@ -171,6 +171,15 @@ export function RefinePlanModal({
   // explanation field (best signal that the model finished thinking).
   const streamComplete =
     !isLoading && phase === "streaming" && (!!explanation || !!removeIds.length || !!adds.length);
+
+  const removalCount = removeIds.filter((id): id is string => typeof id === "string").length;
+  const wipe = streamComplete
+    ? refineDiffWipesPlan({
+        userRequest,
+        removeCount: removalCount,
+        addCount: adds.length,
+      })
+    : { refuse: false, message: null };
 
   return (
     <Dialog open={open} onClose={handleClose} size="lg">
@@ -318,6 +327,12 @@ export function RefinePlanModal({
             </div>
           ) : null}
 
+          {wipe.refuse && wipe.message ? (
+            <Body size="sm" className="text-danger">
+              {wipe.message}
+            </Body>
+          ) : null}
+
           {phase === "error" && error ? (
             <Body size="sm" className="text-danger">
               {friendlyError(error)}
@@ -327,7 +342,7 @@ export function RefinePlanModal({
 
         <div className="flex justify-end gap-2 pt-2 border-t border-ink-l/40">
           {phase === "streaming" ? (
-            streamComplete && (removeIds.length > 0 || adds.length > 0) ? (
+            streamComplete && !wipe.refuse && (removeIds.length > 0 || adds.length > 0) ? (
               <>
                 <Btn variant="ghost" onClick={handleClose}>
                   Cancel

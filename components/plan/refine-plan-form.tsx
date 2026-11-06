@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Wand2 } from "lucide-react";
 import { Btn, Body, Mono } from "@/components/ds";
+import { rescaleUpcomingPlan } from "@/app/actions/rescale-household-plan";
+import { parseHouseholdChange } from "@/lib/plans/household-rescale";
 import { RefinePlanModal } from "./refine-plan-modal";
 
 interface RefinePlanFormProps {
@@ -36,10 +38,34 @@ export function RefinePlanForm({
   const [text, setText] = useState(initialRefineText ?? "");
   const [open, setOpen] = useState(false);
   const [submitted, setSubmitted] = useState("");
+  const [resizeNote, setResizeNote] = useState<string | null>(null);
+  const [resizeError, setResizeError] = useState<string | null>(null);
+  const [resizing, setResizing] = useState(false);
+  const resizeStarted = useRef(false);
+
+  async function resizeHousehold(reason: string) {
+    if (resizeStarted.current) return;
+    resizeStarted.current = true;
+    setResizing(true);
+    setResizeError(null);
+    setResizeNote(null);
+    const result = await rescaleUpcomingPlan(reason);
+    setResizing(false);
+    if ("error" in result) {
+      resizeStarted.current = false;
+      setResizeError(result.error);
+      return;
+    }
+    setResizeNote(result.summary);
+  }
 
   function refine() {
     const trimmed = text.trim();
     if (!trimmed) return;
+    if (parseHouseholdChange(trimmed)) {
+      void resizeHousehold(trimmed);
+      return;
+    }
     setSubmitted(trimmed);
     setOpen(true);
   }
@@ -50,8 +76,12 @@ export function RefinePlanForm({
   // need to react to a query-string-driven prop on mount, which is
   // exactly the "synchronise to external system" exception the
   // react-hooks/set-state-in-effect rule allows.
+  //
+  // A household add/remove link must not open the refine modal. That
+  // model deletes meals. The click handler resizes portions instead.
   useEffect(() => {
     if (!initialRefineText || !hasEntries) return;
+    if (parseHouseholdChange(initialRefineText)) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setSubmitted(initialRefineText);
     setOpen(true);
@@ -88,12 +118,20 @@ export function RefinePlanForm({
           <Btn
             variant="primary"
             onClick={refine}
-            disabled={!hasEntries || text.trim().length < 3}
+            disabled={!hasEntries || resizing || text.trim().length < 3}
           >
             <Wand2 size={14} strokeWidth={1.5} />
-            Refine
+            {resizing ? "Updating…" : "Refine"}
           </Btn>
         </div>
+        {resizeNote ? (
+          <Body size="sm">{resizeNote}</Body>
+        ) : null}
+        {resizeError ? (
+          <Body size="sm" className="text-danger">
+            {resizeError}
+          </Body>
+        ) : null}
         {hasEntries ? (
           <div className="flex flex-wrap gap-1.5">
             {EXAMPLES.map((ex) => (

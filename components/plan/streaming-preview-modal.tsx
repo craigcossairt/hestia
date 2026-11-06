@@ -31,7 +31,10 @@ const SLOT_ORDER = [
 
 const DAY_FMT = new Intl.DateTimeFormat("en-US", { weekday: "short" });
 
-export function StreamingPreviewModal({
+export function StreamingPreviewModal(props: StreamingPreviewModalProps) {
+  return props.open ? <StreamingPreviewSession {...props} /> : null;
+}
+function StreamingPreviewSession({
   open,
   onClose,
   weekStart,
@@ -49,6 +52,8 @@ export function StreamingPreviewModal({
   } | null>(null);
   const submittedRef = useRef(false);
   const savedRef = useRef(false);
+  const [retryDraft, setRetryDraft] = useState<unknown | null>(null);
+  const requestIdRef = useRef<string | null>(null);
   // AbortController for the /save fetch. Closing the modal mid-save used
   // to leave the request running for up to 5min on the server, with the
   // setState chain in the .then handler firing into an unmounted
@@ -56,9 +61,17 @@ export function StreamingPreviewModal({
   // would stack a second concurrent save against the same rows.
   const saveCtrlRef = useRef<AbortController | null>(null);
 
-  const { object, submit, isLoading, stop } = useObject({
+  const { object, submit, stop } = useObject({
     api: "/api/ai/plan-week/preview",
     schema: PlanWeekSchema,
+    onFinish({ object: finished, error: streamError }) {
+      if (streamError || !finished) {
+        setError(streamError?.message ?? "Generator returned an incomplete plan.");
+        setPhase("error");
+        return;
+      }
+      void saveDraft(finished);
+    },
     onError(err) {
       setError(err.message ?? "Stream failed");
       setPhase("error");
@@ -73,21 +86,6 @@ export function StreamingPreviewModal({
   // effect on every render — the submittedRef guard makes that safe but
   // wasteful, so we omit it explicitly via lint-disable.
   useEffect(() => {
-    if (!open) {
-      // Abort any in-flight save BEFORE clearing refs. handleClose
-      // covers the user-click path, but the parent can also flip
-      // `open` directly (e.g., on route change). A reopen without
-      // this abort could stack a second save against the same plan.
-      saveCtrlRef.current?.abort();
-      saveCtrlRef.current = null;
-      submittedRef.current = false;
-      savedRef.current = false;
-      setPhase("streaming");
-      setError(null);
-      setSavedSummary(null);
-      setElapsed(0);
-      return;
-    }
     if (submittedRef.current) return;
     submittedRef.current = true;
     submit({
@@ -117,88 +115,44 @@ export function StreamingPreviewModal({
     return () => clearInterval(id);
   }, [open, phase]);
 
-  // When the stream completes, kick off the save.
-  useEffect(() => {
-    if (
-      phase !== "streaming" ||
-      isLoading ||
-      !object ||
-      savedRef.current
-    ) {
-      return;
-    }
-    if (!Array.isArray(object.meals) || object.meals.length === 0) {
-      // Stream ended with nothing — nothing to save.
-      setError("Generator returned no meals.");
+  // Save only the SDK's validated final object, never an intermediate stream.
+  async function saveDraft(draft: unknown) {
+    if (savedRef.current) return;
+    const parsed = PlanWeekSchema.safeParse(draft);
+    if (!parsed.success || !parsed.data.meals.length) {
+      setError("Generator returned an incomplete plan.");
       setPhase("error");
       return;
     }
     savedRef.current = true;
+    requestIdRef.current ??= crypto.randomUUID();
+    setRetryDraft(parsed.data);
     setPhase("saving");
-    saveCtrlRef.current = new AbortController();
-    const signal = saveCtrlRef.current.signal;
-    (async () => {
-      try {
-        const res = await fetch("/api/ai/plan-week/save", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            week_start: weekStart,
-            include_snack: includeSnack,
-            include_dessert: includeDessert,
-            include_beverage: includeBeverage,
-            regenerate,
-            result: object,
-          }),
-          signal,
-        });
-        const text = await res.text();
-        let json: {
-          ok?: boolean;
-          error?: string;
-          created?: Array<unknown>;
-          skipped?: number;
-        } = {};
-        try {
-          json = text ? JSON.parse(text) : {};
-        } catch {
-          throw new Error(
-            res.ok
-              ? "Server returned a non-JSON response."
-              : `Server error (${res.status}).`,
-          );
-        }
-        if (!res.ok) {
-          throw new Error(json.error ?? `Save failed (${res.status}).`);
-        }
-        setSavedSummary({
-          created: json.created?.length ?? 0,
-          skipped: json.skipped ?? 0,
-        });
-        setPhase("done");
-        router.refresh();
-      } catch (err) {
-        // Aborts come through here as a DOMException with name "AbortError"
-        // (or the polyfilled equivalent). Treat as silent — the user
-        // closed the modal intentionally; don't flash an error.
-        if ((err as { name?: string }).name === "AbortError") return;
-        setError((err as Error).message);
-        setPhase("error");
-      }
-    })();
-  }, [
-    phase,
-    isLoading,
-    object,
-    weekStart,
-    includeSnack,
-    includeDessert,
-    includeBeverage,
-    regenerate,
-    router,
-  ]);
+    setError(null);
+    const controller = new AbortController();
+    saveCtrlRef.current = controller;
+    try {
+      const response = await fetch("/api/ai/plan-week/save", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ week_start: weekStart, include_snack: includeSnack,
+          include_dessert: includeDessert, include_beverage: includeBeverage,
+          regenerate, result: parsed.data, request_id: requestIdRef.current }),
+        signal: controller.signal,
+      });
+      const result = await response.json();
+      if (!response.ok || !result.ok) throw new Error(result.error ?? "The plan could not be saved.");
+      setSavedSummary({ created: result.created?.length ?? 0, skipped: result.skipped ?? 0 });
+      setPhase("done");
+      router.refresh();
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      setError((error as Error).message);
+      setPhase("error");
+    }
+  }
 
   function handleClose() {
+    if (phase === "saving") return;
     if (phase === "streaming") stop();
     // Abort the save unconditionally — even in "saving" phase the user
     // gets to back out instead of waiting up to 5min for the request
@@ -280,6 +234,7 @@ export function StreamingPreviewModal({
           <Label accent>generating plan</Label>
           <button
             onClick={handleClose}
+            disabled={phase === "saving"}
             className="text-ink-3 hover:text-ink text-[13px]"
           >
             {phase === "streaming" ? "Cancel" : "Close"}
@@ -290,7 +245,7 @@ export function StreamingPreviewModal({
             {phase === "streaming"
               ? "Drafting your week…"
               : phase === "saving"
-                ? "Saving + finding photos…"
+                ? "Saving your plan…"
                 : phase === "done"
                   ? "Plan saved."
                   : "Something went wrong."}
@@ -308,8 +263,7 @@ export function StreamingPreviewModal({
             )}
             {phase === "saving" && (
               <>
-                {total} meals drafted — now resolving photos and writing the
-                plan.
+                {total} meals drafted — saving your plan. Photos will fill in afterward.
               </>
             )}
             {phase === "done" && savedSummary && (
@@ -322,6 +276,9 @@ export function StreamingPreviewModal({
               </>
             )}
             {phase === "error" && error ? friendlyError(error) : null}
+            {phase === "error" && retryDraft != null && <Btn type="button" onClick={() => {
+              savedRef.current = false; void saveDraft(retryDraft);
+            }}>Retry saving this plan</Btn>}
           </Body>
         </div>
 
@@ -415,6 +372,7 @@ export function StreamingPreviewModal({
             <Btn
               variant="ghost"
               onClick={handleClose}
+            disabled={phase === "saving"}
               className={cn(phase === "saving" && "pointer-events-none opacity-50")}
             >
               {phase === "streaming" ? "Cancel" : "Saving…"}

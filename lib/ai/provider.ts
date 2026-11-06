@@ -8,7 +8,8 @@
 //   AI_MODEL_FAST     — override the fast text/json model
 //   AI_MODEL_BULK     — override the model used for the plan-week generator
 //                       (defaults to AI_MODEL_FAST). Swap to a faster
-//                       non-reasoning model — e.g. AI_MODEL_BULK=grok-3-fast
+//                       non-reasoning model — e.g.
+//                       AI_MODEL_BULK=grok-4.20-0309-non-reasoning
 //                       on xAI — when 21-meal generations are timing out.
 //   AI_MODEL_VISION   — override the vision (image input) model
 //   AI_MODEL_IMAGE    — override the image-generation model
@@ -49,10 +50,10 @@ const DEFAULTS: Record<
   Record<ModelRole | "image", string | null>
 > = {
   xai: {
-    fast: "grok-4-fast-reasoning",
-    bulk: "grok-4-fast-reasoning",
-    vision: "grok-2-vision-1212",
-    image: "grok-2-image-1212",
+    fast: "grok-4.3",
+    bulk: "grok-4.3",
+    vision: "grok-4.3",
+    image: "grok-imagine-image-2.0",
   },
   openai: {
     fast: "gpt-4o-mini",
@@ -73,10 +74,10 @@ const DEFAULTS: Record<
     image: "imagen-3.0-generate-001",
   },
   gateway: {
-    fast: "xai/grok-4-fast-reasoning",
-    bulk: "xai/grok-4-fast-reasoning",
-    vision: "xai/grok-2-vision-1212",
-    image: "xai/grok-2-image-1212",
+    fast: "xai/grok-4.3",
+    bulk: "xai/grok-4.3",
+    vision: "xai/grok-4.3",
+    image: "xai/grok-imagine-image-2.0",
   },
 };
 
@@ -166,6 +167,22 @@ export function getModel(role: ModelRole): LanguageModel {
     default:
       throw new Error(`Unknown AI_PROVIDER: ${PROVIDER}`);
   }
+}
+
+// xAI Imagine models reject `size` and want `aspectRatio` instead. Other
+// providers (OpenAI DALL·E, Google Imagen) still take a pixel size.
+export function getImageGenerationParams():
+  | { aspectRatio: "1:1" }
+  | { size: "1024x1024" } {
+  const name = imageModelName() ?? "";
+  if (
+    PROVIDER === "xai" ||
+    name.startsWith("xai/") ||
+    name.includes("grok-imagine")
+  ) {
+    return { aspectRatio: "1:1" };
+  }
+  return { size: "1024x1024" };
 }
 
 // Image generation model, or null if the configured provider doesn't ship

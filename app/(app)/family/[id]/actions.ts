@@ -208,8 +208,9 @@ export async function removeMember(memberId: string) {
     .eq("user_id", user.id)
     .eq("family_member_id", memberId);
 
-  // Stale-plan hint — covers the bug where removed-member adaptations
-  // hung around on existing recipes / plan entries.
+  // Stale-plan hint. "Update portions" resizes upcoming recipes in place.
+  // Do not send this reason through the refine model: that model can only
+  // delete meals or insert new ones, and it wiped the week.
   const hint = await buildPlanStaleHint(
     supabase,
     user.id,

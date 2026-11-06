@@ -11,6 +11,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { krogerFetch } from "./client";
+import { mapSettledLimit } from "@/lib/async";
 
 const TTL_MS = 24 * 60 * 60 * 1000; // 24h
 
@@ -138,22 +139,6 @@ async function lookupOne(args: {
   const q = args.query.trim().toLowerCase();
   if (!q) return null;
 
-  if (!args.bypassCache) {
-    const { data: cached } = await args.supabase
-      .from("kroger_price_cache")
-      .select(
-        "product_id, description, price_cents, sale_price_cents, aisle_number, size_text, fetched_at",
-      )
-      .eq("location_id", args.locationId)
-      .eq("query", q)
-      .maybeSingle();
-
-    if (cached) {
-      const fetchedAt = new Date(cached.fetched_at as string).getTime();
-      if (Date.now() - fetchedAt < TTL_MS) return rowToMatch(cached as CacheRow);
-    }
-  }
-
   // Cache miss or stale — fetch from Kroger.
   const json = await krogerFetch<RawProductsResponse>({
     path: "/products",
@@ -164,7 +149,8 @@ async function lookupOne(args: {
       "filter.limit": 5,
     },
   });
-  const match = json?.data ? pickProduct(json.data) : null;
+  if (!json) return null; // A failed provider request is not a cached no-match.
+  const match = json.data ? pickProduct(json.data) : null;
 
   // Persist (even on null match — saves a future round-trip).
   await args.supabase.from("kroger_price_cache").upsert(
@@ -197,18 +183,25 @@ export async function lookupPricesForList(args: {
 }): Promise<Map<string, KrogerProductMatch | null>> {
   const result = new Map<string, KrogerProductMatch | null>();
   const unique = [...new Set(args.queries.map((q) => q.trim().toLowerCase()).filter(Boolean))];
-  const matches = await Promise.all(
-    unique.map((q) =>
-      lookupOne({
-        supabase: args.supabase,
-        locationId: args.locationId,
-        query: q,
-        bypassCache: args.bypassCache,
-      }),
-    ),
-  );
-  for (let i = 0; i < unique.length; i++) {
-    result.set(unique[i], matches[i]);
+  if (!unique.length) return result;
+  const missing = new Set(unique);
+  if (!args.bypassCache) {
+    const { data } = await args.supabase.from("kroger_price_cache")
+      .select("query, product_id, description, price_cents, sale_price_cents, aisle_number, size_text, fetched_at")
+      .eq("location_id", args.locationId).in("query", unique);
+    for (const row of data ?? []) {
+      const query = String(row.query);
+      result.set(query, rowToMatch(row as CacheRow));
+      if (Date.now() - new Date(row.fetched_at).getTime() < TTL_MS) missing.delete(query);
+    }
   }
+  const queries = [...missing];
+  const matches = await mapSettledLimit(queries, 4, (query) => lookupOne({
+    supabase: args.supabase, locationId: args.locationId, query, bypassCache: true,
+  }));
+  matches.forEach((match, i) => {
+    if (match.status === "fulfilled" && match.value) result.set(queries[i], match.value);
+    else if (!result.has(queries[i])) result.set(queries[i], null);
+  });
   return result;
 }

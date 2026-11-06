@@ -1,3 +1,5 @@
+import { addDays, dateInTimeZone, isCalendarDate, mondayOfWeek, normalizeTimeZone } from "@/lib/dates";
+import { nutritionContext } from "@/lib/ai/nutrition-context";
 import { type NextRequest } from "next/server";
 import { streamObject } from "ai";
 import { createClient } from "@/lib/supabase/server";
@@ -11,6 +13,7 @@ import {
   PlanRefinementSchema,
   refinePlanPrompt,
 } from "@/lib/ai/prompts/refine-plan";
+import { parseHouseholdChange } from "@/lib/plans/household-rescale";
 import { buildProgramContext } from "@/lib/programs";
 import type { FamilyMember } from "@/lib/family";
 import type { PlanSlot } from "@/lib/ai/prompts/plan-week";
@@ -18,19 +21,6 @@ import type { PlanSlot } from "@/lib/ai/prompts/plan-week";
 // Refines are usually small (1-3 new recipes), but a "regenerate the
 // whole week as vegetarian" diff can rival a full plan. Use Vercel default.
 export const maxDuration = 300;
-
-function startOfWeek(d: Date): Date {
-  const day = d.getDay();
-  const diff = day === 0 ? -6 : 1 - day;
-  const out = new Date(d);
-  out.setDate(d.getDate() + diff);
-  out.setHours(0, 0, 0, 0);
-  return out;
-}
-
-function isValidDate(s: string): boolean {
-  return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
-}
 
 interface RequestBody {
   week_start?: string;
@@ -42,6 +32,15 @@ export async function POST(req: NextRequest) {
   if (!body?.user_request || body.user_request.trim().length < 3) {
     return new Response(
       JSON.stringify({ error: "Tell Hestia what to adjust." }),
+      { status: 400, headers: { "Content-Type": "application/json" } },
+    );
+  }
+  if (parseHouseholdChange(body.user_request)) {
+    return new Response(
+      JSON.stringify({
+        error:
+          "Changing the household resizes the recipes already on the plan. It does not replace those meals.",
+      }),
       { status: 400, headers: { "Content-Type": "application/json" } },
     );
   }
@@ -60,26 +59,22 @@ export async function POST(req: NextRequest) {
   const quota = await checkAiQuota(supabase, user.id);
   if (!quota.ok && quota.response) return quota.response;
 
-  const requestedWeek =
-    body.week_start && isValidDate(body.week_start)
-      ? new Date(`${body.week_start}T00:00:00`)
-      : new Date();
-  const start = startOfWeek(requestedWeek);
-  const dates = Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(start);
-    d.setDate(start.getDate() + i);
-    return d.toISOString().slice(0, 10);
-  });
-
-  const [{ data: profile }, { data: pantry }, { data: planRows }] =
-    await Promise.all([
-      supabase
+  const { data: profile } = await supabase
         .from("profiles")
         .select(
-          "goal, protein_target, dietary_restrictions, allergies, disliked_foods, medical_conditions, active_programs, family_json",
+          "nutrition_tracking, timezone, goal, protein_target, dietary_restrictions, allergies, disliked_foods, medical_conditions, active_programs, family_json",
         )
         .eq("id", user.id)
-        .maybeSingle(),
+        .maybeSingle();
+
+  const requestedWeek = body.week_start && isCalendarDate(body.week_start)
+    ? body.week_start
+    : dateInTimeZone(new Date(), normalizeTimeZone(profile?.timezone));
+  const start = mondayOfWeek(requestedWeek);
+  const dates = Array.from({ length: 7 }, (_, index) => addDays(start, index));
+
+  const [{ data: pantry }, { data: planRows }] =
+    await Promise.all([
       supabase
         .from("pantry_items")
         .select("name")
@@ -156,8 +151,7 @@ export async function POST(req: NextRequest) {
       user_request: body.user_request.trim(),
       current_plan: currentPlan,
       week_dates: dates,
-      goal: profile?.goal ?? null,
-      protein_target: profile?.protein_target ?? null,
+      ...nutritionContext(profile),
       dietary_restrictions: profile?.dietary_restrictions ?? [],
       household_allergies: householdAllergies,
       household_dislikes: householdDislikes,

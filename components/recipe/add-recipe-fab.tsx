@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { Plus } from "lucide-react";
-import { AddRecipeModal } from "./add-recipe-modal";
+import dynamic from "next/dynamic";
+const AddRecipeModal = dynamic(() => import("./add-recipe-modal").then((m) => m.AddRecipeModal));
 
 export function AddRecipeFab() {
   const [open, setOpen] = useState(false);
@@ -16,7 +17,7 @@ export function AddRecipeFab() {
         <Plus size={16} strokeWidth={2} />
         Add recipe
       </button>
-      <AddRecipeModal open={open} onClose={() => setOpen(false)} />
+      {open && <AddRecipeModal open={open} onClose={() => setOpen(false)} />}
     </>
   );
 }

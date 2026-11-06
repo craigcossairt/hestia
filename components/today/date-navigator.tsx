@@ -3,36 +3,31 @@
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Calendar } from "lucide-react";
+import { addDays, dateInTimeZone } from "@/lib/dates";
 import { Label } from "@/components/ds";
 
 interface DateNavigatorProps {
   // YYYY-MM-DD — the date currently shown.
   date: string;
+  timeZone?: string;
 }
 
 const FORMATTER = new Intl.DateTimeFormat("en-US", {
+  timeZone: "UTC",
   weekday: "long",
   month: "long",
   day: "numeric",
 });
 
-const TODAY_STR = () => new Date().toISOString().slice(0, 10);
-
-function shift(date: string, deltaDays: number): string {
-  const d = new Date(`${date}T00:00:00`);
-  d.setDate(d.getDate() + deltaDays);
-  return d.toISOString().slice(0, 10);
-}
-
-function relativeLabel(date: string): string | null {
-  const today = TODAY_STR();
+function relativeLabel(date: string, today: string): string | null {
   if (date === today) return "today";
-  if (date === shift(today, -1)) return "yesterday";
-  if (date === shift(today, 1)) return "tomorrow";
+  if (date === addDays(today, -1)) return "yesterday";
+  if (date === addDays(today, 1)) return "tomorrow";
   return null;
 }
 
-export function DateNavigator({ date }: DateNavigatorProps) {
+export function DateNavigator({ date, timeZone = "UTC" }: DateNavigatorProps) {
+  const today = dateInTimeZone(new Date(), timeZone);
   const router = useRouter();
   const pathname = usePathname();
   const search = useSearchParams();
@@ -57,23 +52,23 @@ export function DateNavigator({ date }: DateNavigatorProps) {
 
   function goTo(next: string) {
     const params = new URLSearchParams(search?.toString());
-    if (next === TODAY_STR()) params.delete("date");
+    if (next === today) params.delete("date");
     else params.set("date", next);
     const qs = params.toString();
     router.push(qs ? `${pathname}?${qs}` : pathname);
   }
 
-  const rel = relativeLabel(date);
-  const dateObj = new Date(`${date}T00:00:00`);
+  const rel = relativeLabel(date, today);
+  const dateObj = new Date(`${date}T12:00:00Z`);
   const formatted = FORMATTER.format(dateObj).toLowerCase();
 
   return (
     <div className="flex items-center gap-1.5">
       <button
         type="button"
-        onClick={() => goTo(shift(date, -1))}
+        onClick={() => goTo(addDays(date, -1))}
         aria-label="Previous day"
-        className="w-7 h-7 flex items-center justify-center rounded-thumb text-ink-3 hover:text-ink hover:bg-paper-2 transition-colors"
+        className="w-11 h-11 flex items-center justify-center rounded-thumb text-ink-3 hover:text-ink hover:bg-paper-2 transition-colors"
       >
         <ChevronLeft size={14} strokeWidth={1.6} />
       </button>
@@ -82,6 +77,7 @@ export function DateNavigator({ date }: DateNavigatorProps) {
           type="button"
           onClick={() => setPickerOpen((v) => !v)}
           aria-label="Pick a date"
+          aria-expanded={pickerOpen}
           className="flex items-center gap-1.5 px-2 py-1 rounded-thumb hover:bg-paper-2 transition-colors"
         >
           <Calendar size={12} strokeWidth={1.6} className="text-ink-3" />
@@ -96,6 +92,7 @@ export function DateNavigator({ date }: DateNavigatorProps) {
           <div className="absolute z-50 mt-1 left-0 p-3 rounded-thumb border border-ink-l bg-card shadow-[var(--shadow-2)] flex flex-col gap-2">
             <input
               type="date"
+              aria-label="Date to view"
               value={date}
               onChange={(e) => {
                 if (e.target.value) {
@@ -108,7 +105,7 @@ export function DateNavigator({ date }: DateNavigatorProps) {
             <button
               type="button"
               onClick={() => {
-                goTo(TODAY_STR());
+                goTo(today);
                 setPickerOpen(false);
               }}
               className="text-ink-2 hover:text-ink font-sans text-[12.5px] text-left px-2 py-1 rounded-thumb hover:bg-paper-2"
@@ -120,9 +117,9 @@ export function DateNavigator({ date }: DateNavigatorProps) {
       </div>
       <button
         type="button"
-        onClick={() => goTo(shift(date, 1))}
+        onClick={() => goTo(addDays(date, 1))}
         aria-label="Next day"
-        className="w-7 h-7 flex items-center justify-center rounded-thumb text-ink-3 hover:text-ink hover:bg-paper-2 transition-colors"
+        className="w-11 h-11 flex items-center justify-center rounded-thumb text-ink-3 hover:text-ink hover:bg-paper-2 transition-colors"
       >
         <ChevronRight size={14} strokeWidth={1.6} />
       </button>

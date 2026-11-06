@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { generateObject } from "ai";
 import { z } from "zod";
 import striptags from "striptags";
+import { safeFetchUrl } from "@/lib/http/safe-fetch";
 import { createClient } from "@/lib/supabase/server";
 import { checkAiQuota } from "@/lib/ai/quota";
 import {
@@ -37,13 +38,15 @@ export async function POST(req: NextRequest) {
 
     let html = "";
     try {
-      const res = await fetch(parsed.data.url, {
+      const res = await safeFetchUrl(parsed.data.url, {
         headers: {
           "User-Agent":
             "Mozilla/5.0 (Hestia recipe parser; contact: support@hestia.local)",
           Accept: "text/html",
         },
-        signal: AbortSignal.timeout(10_000),
+        timeoutMs: 10_000,
+        maxBytes: 2_000_000,
+        contentTypes: ["text/html", "application/xhtml+xml"],
       });
       if (!res.ok) {
         // Friendlier per-status messages so the modal doesn't surface
@@ -59,7 +62,7 @@ export async function POST(req: NextRequest) {
                   ? "That site is rate-limiting requests. Try again in a minute."
                   : res.status >= 500
                     ? "The recipe site is having issues right now. Try again later."
-                    : `Couldn't fetch the page (${res.status} ${res.statusText || ""}).`;
+                    : `Couldn't fetch the page (${res.status} ).`;
         return NextResponse.json({ error: friendly }, { status: 422 });
       }
       html = await res.text();
@@ -83,7 +86,9 @@ export async function POST(req: NextRequest) {
       html.match(
         /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i,
       );
-    const sourceImageUrl = ogMatch?.[1] ?? null;
+    let sourceImageUrl: string | null = null;
+    try { if (ogMatch?.[1]) sourceImageUrl = new URL(ogMatch[1], parsed.data.url).toString(); }
+    catch { /* An invalid optional image must not prevent importing the recipe. */ }
 
     // Strip scripts, styles, then all remaining tags. The previous regex
     // chain was flagged by CodeQL (js/bad-tag-filter +
@@ -147,6 +152,7 @@ export async function POST(req: NextRequest) {
     const photo = await resolveRecipePhoto({
       recipeName: object.name,
       sourceUrl: parsed.data.url,
+      sourceImageUrl,
       aiImageUrl: object.image_url ?? null,
       promptHint: object.tags?.slice(0, 3).join(", "),
       supabase,
@@ -156,9 +162,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       ...object,
       source_url: parsed.data.url,
-      source_image_url: sourceImageUrl,
-      photo_url: photo?.url ?? sourceImageUrl ?? null,
-      photo_source: photo?.source ?? (sourceImageUrl ? "og" : null),
+      source_image_url: photo?.source === "og" ? photo.url : null,
+      photo_url: photo?.url ?? null,
+      photo_source: photo?.source ?? null,
     });
   } catch (err) {
     return NextResponse.json(

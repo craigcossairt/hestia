@@ -1,100 +1,41 @@
-import { NextResponse, type NextRequest } from "next/server";
+import { NextResponse } from "next/server";
 import { generateText } from "ai";
 import { createClient } from "@/lib/supabase/server";
 import { checkAiQuota } from "@/lib/ai/quota";
-import { getXai, MODELS } from "@/lib/ai/grok";
+import { getModel, getModelOpts } from "@/lib/ai/provider";
 import { insightPrompt } from "@/lib/ai/prompts/insight";
+import { nutritionContext } from "@/lib/ai/nutrition-context";
+import { dateInTimeZone, dayBoundsUtc, normalizeTimeZone } from "@/lib/dates";
 
-// Generate a fresh "Hestia spotted" insight for the current user using
-// today's logs + plan + pantry as context. Inserts the row and returns it.
-export async function POST(_req: NextRequest) {
+export async function POST() {
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-
+  const { data: profile } = await supabase.from("profiles").select("name,goal,kcal_target,protein_target,nutrition_tracking,timezone,onboarded_at").eq("id", user.id).maybeSingle();
+  if (!profile?.onboarded_at) return NextResponse.json({ error: "Complete setup first." }, { status: 412 });
   const quota = await checkAiQuota(supabase, user.id);
   if (!quota.ok && quota.response) return quota.response;
-
-  const today = new Date().toISOString().slice(0, 10);
-
-  const [
-    { data: profile },
-    { data: logs },
-    { data: pantry },
-  ] = await Promise.all([
-    supabase
-      .from("profiles")
-      .select("name, goal, kcal_target, protein_target")
-      .eq("id", user.id)
-      .maybeSingle(),
-    supabase
-      .from("meal_logs")
-      .select("custom_name, kcal, protein, recipe_id, recipes:recipe_id(name)")
-      .eq("user_id", user.id)
-      .gte("logged_at", `${today}T00:00:00`)
-      .lt("logged_at", `${today}T23:59:59`)
-      .order("logged_at", { ascending: false })
-      .limit(8),
-    supabase
-      .from("pantry_items")
-      .select("name, expires_at")
-      .eq("user_id", user.id)
-      .not("expires_at", "is", null)
-      .lte("expires_at", new Date(Date.now() + 4 * 86400_000).toISOString())
-      .limit(8),
+  const timeZone = normalizeTimeZone(profile.timezone);
+  const bounds = dayBoundsUtc(dateInTimeZone(new Date(), timeZone), timeZone);
+  const [{ data: logs, error: logError }, { data: pantry, error: pantryError }] = await Promise.all([
+    supabase.from("meal_logs").select("custom_name,kcal,protein,recipes:recipe_id(name)").eq("user_id", user.id).is("family_member_id", null).gte("logged_at", bounds.start).lt("logged_at", bounds.end).order("logged_at", { ascending: false }),
+    supabase.from("pantry_items").select("name,expires_at").eq("user_id", user.id).gt("qty", 0).not("expires_at", "is", null).lte("expires_at", new Date(Date.now() + 4 * 86400_000).toISOString()).order("expires_at").limit(8),
   ]);
-
-  if (!profile?.kcal_target) {
-    return NextResponse.json({ error: "Profile not configured" }, { status: 412 });
-  }
-
-  type LogRow = { custom_name: string | null; kcal: number | null; protein: number | null; recipes: { name: string } | null };
-  const recentMeals = ((logs ?? []) as unknown as LogRow[])
-    .map((l) => l.recipes?.name ?? l.custom_name ?? "")
-    .filter(Boolean);
-  const totals = ((logs ?? []) as unknown as LogRow[]).reduce(
-    (acc, l) => ({
-      kcal: acc.kcal + (l.kcal ?? 0),
-      protein: acc.protein + (l.protein ?? 0),
-    }),
-    { kcal: 0, protein: 0 },
-  );
-  const pantryHighlights = (pantry ?? [])
-    .map((p: { name: string }) => p.name)
-    .slice(0, 6);
-
+  if (logError || pantryError) return NextResponse.json({ error: "Could not load the context for an insight. Try again." }, { status: 503 });
+  type Log = { custom_name: string | null; kcal: number | null; protein: number | null; recipes: { name: string } | null };
+  const meals = (logs ?? []) as unknown as Log[];
+  const nutrition = nutritionContext(profile);
   try {
-    const xai = getXai();
-    const { text } = await generateText({
-      model: xai(MODELS.fast),
-      prompt: insightPrompt({
-        name: profile.name,
-        goal: profile.goal ?? "maintain",
-        kcalTarget: profile.kcal_target,
-        kcalLoggedToday: totals.kcal,
-        proteinTarget: profile.protein_target ?? 0,
-        proteinLoggedToday: totals.protein,
-        recentMeals,
-        pantryHighlights,
-      }),
-    });
-
-    const body = text.trim();
-    const { data: inserted, error } = await supabase
-      .from("insights")
-      .insert({ user_id: user.id, kind: "daily_spot", body })
-      .select("id, body")
-      .single();
-    if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
-    }
-    return NextResponse.json(inserted);
-  } catch (err) {
-    return NextResponse.json(
-      { error: (err as Error).message },
-      { status: 500 },
-    );
-  }
+    const { text } = await generateText({ model: getModel("fast"), ...getModelOpts(), prompt: insightPrompt({
+      name: profile.name, nutrition_tracking: nutrition.nutrition_tracking, goal: nutrition.goal,
+      kcalTarget: nutrition.kcal_target, proteinTarget: nutrition.protein_target,
+      kcalLoggedToday: meals.some((meal) => meal.kcal == null) ? null : meals.reduce((sum, meal) => sum + (meal.kcal ?? 0), 0),
+      proteinLoggedToday: meals.some((meal) => meal.protein == null) ? null : meals.reduce((sum, meal) => sum + (meal.protein ?? 0), 0),
+      recentMeals: meals.map((meal) => meal.recipes?.name ?? meal.custom_name ?? "").filter(Boolean).slice(0, 6),
+      pantryHighlights: (pantry ?? []).map((item: { name: string }) => item.name),
+    }) });
+    const { data, error } = await supabase.from("insights").insert({ user_id: user.id, kind: "daily_spot", body: text.trim() }).select("id,body").single();
+    if (error) return NextResponse.json({ error: "Could not save the insight." }, { status: 500 });
+    return NextResponse.json(data);
+  } catch { return NextResponse.json({ error: "Could not generate an insight. Try again." }, { status: 502 }); }
 }

@@ -1,9 +1,9 @@
 import type { Metadata, Viewport } from "next";
 import { Fraunces, Inter, JetBrains_Mono } from "next/font/google";
-import { Providers } from "@/components/providers";
 import { ServiceWorkerRegister } from "@/components/sw-register";
 import { createClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import "./globals.css";
+import { OfflineIdentity } from "@/components/shell/offline-identity";
 
 const fraunces = Fraunces({
   variable: "--font-fraunces",
@@ -52,8 +52,6 @@ export const viewport: Viewport = {
   ],
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
   viewportFit: "cover",
 };
 
@@ -62,6 +60,7 @@ export default async function RootLayout({
 }: Readonly<{ children: React.ReactNode }>) {
   // Read appearance preferences from the signed-in user's profile so the
   // theme is correct on the very first paint (no flash on page change).
+  let userId: string | null = null;
   let dark = false;
   let accent: string | null = null;
   if (isSupabaseConfigured()) {
@@ -71,6 +70,7 @@ export default async function RootLayout({
         data: { user },
       } = await supabase.auth.getUser();
       if (user) {
+        userId = user.id;
         const { data } = await supabase
           .from("profiles")
           .select("dark_mode, accent_preset")
@@ -93,7 +93,8 @@ export default async function RootLayout({
       data-accent={accent ?? undefined}
     >
       <body className="bg-paper text-ink-2 min-h-full">
-        <Providers>{children}</Providers>
+        {children}
+        <OfflineIdentity userId={userId} />
         <ServiceWorkerRegister />
       </body>
     </html>

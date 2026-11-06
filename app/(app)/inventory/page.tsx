@@ -1,3 +1,4 @@
+import { normalizeTimeZone } from "@/lib/dates";
 import { H, Body, Label } from "@/components/ds";
 import { createClient } from "@/lib/supabase/server";
 import { PantryTabs } from "@/components/pantry/pantry-tabs";
@@ -22,6 +23,7 @@ export default async function InventoryPage({ searchParams }: PageProps) {
     data: { user },
   } = await supabase.auth.getUser();
 
+  let timeZone = "UTC";
   let items: Array<{
     id: string;
     name: string;
@@ -31,12 +33,16 @@ export default async function InventoryPage({ searchParams }: PageProps) {
     photo_url: string | null;
   }> = [];
   if (user) {
-    const { data } = await supabase
+    const { data: profile, error: profileError } = await supabase.from("profiles").select("timezone").eq("id", user.id).single();
+    if (profileError) throw new Error("Could not load your inventory preferences.");
+    timeZone = normalizeTimeZone(profile.timezone);
+    const { data, error } = await supabase
       .from("pantry_items")
       .select("id, name, qty, unit, expires_at, photo_url")
       .eq("user_id", user.id)
       .eq("location", loc)
       .order("added_at", { ascending: false });
+    if (error) throw new Error("Could not load your inventory. Please retry.");
     items = data ?? [];
   }
 
@@ -72,6 +78,7 @@ export default async function InventoryPage({ searchParams }: PageProps) {
               unit={it.unit}
               expiresAt={it.expires_at}
               photoUrl={it.photo_url}
+              timeZone={timeZone}
             />
           ))}
         </div>

@@ -44,12 +44,12 @@ export function CookingSection({ initialAutoDecrement }: CookingSectionProps) {
       <label className="flex items-start justify-between gap-4 cursor-pointer">
         <div className="flex flex-col gap-1 min-w-0">
           <Body size="sm" className="text-ink">
-            Auto-decrement inventory after cooking
+            Track ingredients when recording cooking
           </Body>
           <Body size="xs" dim>
-            When you mark a recipe as eaten, Hestia subtracts matching
-            ingredients from your inventory. Skipped if a unit doesn&apos;t
-            match (you&apos;ll see those on the shopping list).
+            When you save a cooked batch, Hestia subtracts matching ingredients
+            once, using compatible units. Unmatched quantities are shown for
+            manual review. Mark eaten only logs nutrition and uses cooked portions.
           </Body>
         </div>
         <ToggleSwitch

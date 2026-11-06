@@ -13,7 +13,6 @@
 import { hasUsdaApiKey, lookupFood } from "./fdc";
 import { normalizeIngredientNameForFdc } from "./normalize-ingredient-name";
 import { ingredientToGrams } from "./portion";
-import type { GeneratedRecipe } from "@/lib/ai/prompts/recipe";
 
 export interface RefinedMacros {
   kcal: number;

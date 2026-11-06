@@ -1,3 +1,7 @@
+"use client";
+import Image from "next/image";
+import { useState } from "react";
+import { canOptimizeFoodImage } from "@/lib/recipes/image-source";
 import { cn } from "@/lib/utils";
 
 interface FoodImageProps {
@@ -23,7 +27,8 @@ export function FoodImage({
   showLabel = true,
   alt,
 }: FoodImageProps) {
-  if (src) {
+  const [failedSource, setFailedSource] = useState<string | null>(null);
+  if (src && src !== failedSource) {
     return (
       <div
         style={{ height }}
@@ -33,13 +38,13 @@ export function FoodImage({
           className,
         )}
       >
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={src}
-          alt={alt ?? name ?? ""}
-          className="w-full h-full object-cover"
-          loading="lazy"
-        />
+        {canOptimizeFoodImage(src) ? <Image src={src} alt={alt ?? name ?? ""} fill
+          sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 400px"
+          className="object-cover" onError={() => setFailedSource(src)} /> : (
+          // External recipe hosts are fetched by the browser, never an unrestricted proxy.
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={src} alt={alt ?? name ?? ""} className="w-full h-full object-cover" loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => setFailedSource(src)} />
+        )}
       </div>
     );
   }
