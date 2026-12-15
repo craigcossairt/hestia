@@ -72,7 +72,22 @@ function normalize(value: string) {
     .trim();
 }
 export function conflicts(text: string, diners: Diners): string[] {
-  const haystack = " " + normalize(text) + " ";
+  // Keep recipe fields and punctuation separate. A "free" in the next
+  // ingredient or sentence cannot turn an actual ingredient into a label.
+  const phrases = text.split(/[,;:./!?\n]+/u).map((part) => " " + normalize(part) + " ");
+  function mentions(word: string) {
+    const needle = " " + word + " ";
+    return phrases.some((phrase) => {
+      for (let i = phrase.indexOf(needle); i >= 0; i = phrase.indexOf(needle, i + 1)) {
+        // Ignore only this explicit "-free" description. A second mention,
+        // a conflicting alias or a negated label must still raise a warning.
+        if (!phrase.startsWith("free ", i + needle.length)) return true;
+        if (/\b(?:not|never|isn t|aren t|non)(?: (?:strictly|fully|completely))?$/.test(phrase.slice(0, i)))
+          return true;
+      }
+      return false;
+    });
+  }
   return [...diners.allergies, ...diners.dietary_restrictions].filter((original) => {
     const term = normalize(original)
       .replace(/^(no|avoid|allergic to|allergy to) /, "")
@@ -80,9 +95,7 @@ export function conflicts(text: string, diners: Diners): string[] {
     const base = term.replace(/s$/, "");
     if (!base) return false;
     const words = Object.hasOwn(aliases, base) ? aliases[base].split("|") : [];
-    return [term, base, ...words].some(
-      (word) => haystack.includes(" " + word + " ") || haystack.includes(" " + word + "s "),
-    );
+    return [term, base, ...words].some((word) => mentions(word) || mentions(word + "s"));
   });
 }
 

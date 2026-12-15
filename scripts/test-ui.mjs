@@ -824,6 +824,8 @@ try {
     await button(cook, "Cook").tap();
     await capture(cook, "offline-cook");
     await cook.locator(".step-select").selectOption("step-7");
+    // The dinner belongs to Dec 15, even when offline cooking finishes after midnight in Denver.
+    await cook.clock.setFixedTime(new Date("2026-12-16T07:17:00.000Z"));
     await button(cook, "Finish cooking").tap();
     await cook.getByText("Ready to review").waitFor();
     await cook.goto(origin + "/shop");
@@ -835,8 +837,12 @@ try {
     await cook.getByRole("link", { name: "Review online" }).click();
     await button(cook, "Review and save").tap();
     assert.equal(await cook.evaluate(() => window.calls.length), 0);
+    const plannedDay = cook.getByRole("dialog").getByLabel("Date", { exact: true });
+    assert.equal(await plannedDay.isDisabled(), true);
+    assert.equal(await plannedDay.inputValue(), "2026-12-15");
     await cook.getByRole("dialog").getByRole("button", { name: "Save cooking" }).tap();
     await cook.getByText(/Cooking saved/).waitFor();
+    assert.equal(await cook.evaluate(() => window.calls[0].loggedAt), "2026-12-15T07:17:00.000Z");
     assert.equal(
       await cook.evaluate(() => window.calls[0].planEntryId),
       "10000000-0000-4000-8000-000000000003",

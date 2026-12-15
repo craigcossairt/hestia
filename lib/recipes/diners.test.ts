@@ -54,3 +54,25 @@ test("check family plates, prep notes and the original ingredient wording", () =
     /Sesame/,
   );
 });
+
+test("free-from labels apply to one mention and never clear an ingredient or warning", () => {
+  const diet = { dietary_restrictions: ["gluten-free", "dairy-free"] };
+  const diners = selectDiners(diet);
+  const bowl = {
+    name: "Gluten-free rice bowl",
+    ingredients: [{ name: "rice" }, { name: "carrots" }],
+    steps: [{ text: "Use a dairy‑free dressing." }],
+    tips: ["Keep it gluten free."],
+  };
+  assert.equal(planningConflict([{ recipe: bowl }], diet), null);
+  assert.deepEqual(conflicts("Gluten-free rice with wheat flour", diners), ["gluten-free"]);
+  assert.deepEqual(conflicts("Dairy free, but may contain dairy", diners), ["dairy-free"]);
+  assert.deepEqual(conflicts("Not gluten-free", diners), ["gluten-free"]);
+  assert.deepEqual(conflicts("Milk, free-range eggs", diners), ["dairy-free"]);
+  assert.match(
+    planningConflict([{ recipe: { ...bowl, ingredients: [{ name: "barley" }] } }], diet)!,
+    /gluten-free/,
+  );
+  assert.match(planningConflict([{ recipe: { ...bowl, tips: ["Add butter"] } }], diet)!, /dairy-free/);
+  assert.deepEqual(suggestionConflicts({ name: "milk", tip: "free shipping" }, diners), ["dairy-free"]);
+});

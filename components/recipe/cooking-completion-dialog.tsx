@@ -70,13 +70,13 @@ export function CookingCompletionDialog({
       ? Object.fromEntries((retry.eaters ?? []).map((e) => [e.familyMemberId ?? "self", String(e.portions)]))
       : { self: "1" },
   );
-  const [date, setDate] = useState(
-    retry?.loggedAt
-      ? dateInTimeZone(retry.loggedAt, timezone)
-      : preparedAt
-        ? dateInTimeZone(new Date(preparedAt), timezone)
-        : initialDate,
-  );
+  // The planned day is locked by the meal entry, even when the cook finished
+  // after midnight offline. Keep the actual clock time for the review.
+  const [date, setDate] = useState(() => {
+    if (planEntryId) return initialDate;
+    if (retry?.loggedAt) return dateInTimeZone(retry.loggedAt, timezone);
+    return preparedAt ? dateInTimeZone(new Date(preparedAt), timezone) : initialDate;
+  });
   const [time, setTime] = useState(() =>
     timeInTimeZone(retry?.loggedAt ?? new Date(preparedAt ?? Date.now()), timezone),
   );

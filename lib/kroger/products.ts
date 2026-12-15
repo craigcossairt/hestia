@@ -9,7 +9,9 @@
 // drift from one day to the next is small enough that stale-while-
 // revalidate would be overkill.
 
+import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { krogerFetch } from "./client";
 import { mapSettledLimit } from "@/lib/async";
 
@@ -17,7 +19,7 @@ const TTL_MS = 24 * 60 * 60 * 1000; // 24h
 
 export interface KrogerProductMatch {
   productId: string | null;
-  upc: string|null;
+  upc: string | null;
   description: string | null;
   priceCents: number | null; // regular shelf price
   salePriceCents: number | null; // promo / sale price if currently active
@@ -40,7 +42,7 @@ interface RawProductAisle {
 }
 interface RawProduct {
   productId: string;
-  upc?:string;
+  upc?: string;
   description?: string;
   brand?: string;
   items?: RawProductItem[];
@@ -72,9 +74,7 @@ function bestItem(items: RawProductItem[] | undefined): RawProductItem | null {
   return best ?? items[0];
 }
 
-function pickProduct(
-  products: RawProduct[],
-): KrogerProductMatch | null {
+function pickProduct(products: RawProduct[]): KrogerProductMatch | null {
   if (products.length === 0) return null;
   // The API already returns best-relevance first. Take the first product
   // that has a usable price; otherwise fall back to first.
@@ -84,7 +84,8 @@ function pickProduct(
     const promo = dollarsToCents(item?.price?.promo);
     if (regular != null || promo != null) {
       return {
-        productId: p.productId,upc:p.upc??null,
+        productId: p.productId,
+        upc: p.upc ?? null,
         description: p.description ?? null,
         priceCents: regular,
         salePriceCents: promo,
@@ -97,7 +98,8 @@ function pickProduct(
   // still display a name and avoid re-querying immediately.
   const p = products[0];
   return {
-    productId: p.productId,upc:p.upc??null,
+    productId: p.productId,
+    upc: p.upc ?? null,
     description: p.description ?? null,
     priceCents: null,
     salePriceCents: null,
@@ -108,7 +110,7 @@ function pickProduct(
 
 interface CacheRow {
   product_id: string | null;
-  upc:string|null;
+  upc: string | null;
   description: string | null;
   price_cents: number | null;
   sale_price_cents: number | null;
@@ -119,7 +121,8 @@ interface CacheRow {
 
 function rowToMatch(row: CacheRow): KrogerProductMatch {
   return {
-    productId: row.product_id,upc:row.upc,
+    productId: row.product_id,
+    upc: row.upc,
     description: row.description,
     priceCents: row.price_cents,
     salePriceCents: row.sale_price_cents,
@@ -128,49 +131,34 @@ function rowToMatch(row: CacheRow): KrogerProductMatch {
   };
 }
 
-// Single-ingredient lookup. Caller should batch via lookupPricesForList
-// when fetching for a whole shopping list.
-async function lookupOne(args: {
-  supabase: SupabaseClient;
-  locationId: string;
-  query: string;
-  // When true, skip the cache hit-check and force a live fetch. Used
-  // by the /shop "Refresh prices" button so users can bust stale
-  // prices on demand without waiting for the 24h TTL.
-  bypassCache?: boolean;
-}): Promise<KrogerProductMatch | null> {
-  const q = args.query.trim().toLowerCase();
-  if (!q) return null;
-
-  // Cache miss or stale — fetch from Kroger.
+// A successful empty search is cacheable. An unavailable provider is not.
+async function lookupOne(locationId: string, query: string) {
   const json = await krogerFetch<RawProductsResponse>({
     path: "/products",
     scope: "product.compact",
     query: {
-      "filter.term": q,
-      "filter.locationId": args.locationId,
+      "filter.term": query,
+      "filter.locationId": locationId,
       "filter.limit": 5,
     },
   });
-  if (!json) return null; // A failed provider request is not a cached no-match.
-  const match = json.data ? pickProduct(json.data) : null;
+  return Array.isArray(json?.data) ? pickProduct(json.data) : undefined;
+}
 
-  // Persist (even on null match — saves a future round-trip).
-  await args.supabase.from("kroger_price_cache").upsert(
-    {
-      location_id: args.locationId,
-      query: q,
-      product_id: match?.productId ?? null,upc:match?.upc??null,
-      description: match?.description ?? null,
-      price_cents: match?.priceCents ?? null,
-      sale_price_cents: match?.salePriceCents ?? null,
-      aisle_number: match?.aisleNumber ?? null,
-      size_text: match?.sizeText ?? null,
-      fetched_at: new Date().toISOString(),
-    },
-    { onConflict: "location_id,query" },
-  );
-  return match;
+type CacheWrite = CacheRow & { location_id: string; query: string };
+
+async function saveMatches(rows: CacheWrite[]) {
+  if (!rows.length) return;
+  // Only this server-side, provider-derived batch goes through the shared cache writer.
+  // A read-only or unavailable cache must not discard live prices.
+  try {
+    const { error } = await createAdminClient()
+      .from("kroger_price_cache")
+      .upsert(rows, { onConflict: "location_id,query" });
+    if (error) console.warn("Kroger price cache write failed.");
+  } catch {
+    console.warn("Kroger price cache unavailable.");
+  }
 }
 
 // Look up many ingredients in parallel. Returns a Map keyed by the
@@ -189,24 +177,43 @@ export async function lookupPricesForList(args: {
   if (!unique.length) return result;
   const missing = new Set(unique);
   if (!args.bypassCache) {
-    const { data } = await args.supabase.from("kroger_price_cache")
-      .select("query, product_id, upc, description, price_cents, sale_price_cents, aisle_number, size_text, fetched_at")
-      .eq("location_id", args.locationId).in("query", unique);
+    const { data } = await args.supabase
+      .from("kroger_price_cache")
+      .select(
+        "query, product_id, upc, description, price_cents, sale_price_cents, aisle_number, size_text, fetched_at",
+      )
+      .eq("location_id", args.locationId)
+      .in("query", unique);
     for (const row of data ?? []) {
       const query = String(row.query);
-      if(Date.now()-new Date(row.fetched_at).getTime()<TTL_MS&&(!row.product_id||row.upc)){
-        result.set(query,row.product_id?rowToMatch(row as CacheRow):null);
+      if (Date.now() - new Date(row.fetched_at).getTime() < TTL_MS && (!row.product_id || row.upc)) {
+        result.set(query, row.product_id ? rowToMatch(row as CacheRow) : null);
         missing.delete(query);
       }
     }
   }
   const queries = [...missing];
-  const matches = await mapSettledLimit(queries, 4, (query) => lookupOne({
-    supabase: args.supabase, locationId: args.locationId, query, bypassCache: true,
-  }));
-  matches.forEach((match, i) => {
-    if (match.status === "fulfilled" && match.value) result.set(queries[i], match.value);
-    else if (!result.has(queries[i])) result.set(queries[i], null);
+  const matches = await mapSettledLimit(queries, 4, (query) => lookupOne(args.locationId, query));
+  const rows: CacheWrite[] = [];
+  const fetchedAt = new Date().toISOString();
+  matches.forEach((outcome, i) => {
+    const query = queries[i];
+    const match = outcome.status === "fulfilled" ? outcome.value : undefined;
+    result.set(query, match ?? null);
+    if (match === undefined) return;
+    rows.push({
+      location_id: args.locationId,
+      query,
+      product_id: match?.productId ?? null,
+      upc: match?.upc ?? null,
+      description: match?.description ?? null,
+      price_cents: match?.priceCents ?? null,
+      sale_price_cents: match?.salePriceCents ?? null,
+      aisle_number: match?.aisleNumber ?? null,
+      size_text: match?.sizeText ?? null,
+      fetched_at: fetchedAt,
+    });
   });
+  await saveMatches(rows);
   return result;
 }
