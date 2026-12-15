@@ -160,6 +160,10 @@ export const saveFlow=async(id,revision,flow)=>{window.flow=flow;return {ok:true
 export const signOut=async()=>{};
 export const logPlannedMeal=async(meal,portion)=>{window.eaten={meal,portion};return {};};
 export const uploadRecipePhoto=async()=>({});
+export const setStepPhoto=async input=>{
+  window.stepChange=input;
+  return {url:input.base64?"/api/recipes/photos/10000000-0000-4000-8000-000000000005":null};
+};
 export const rateRecipe=async()=>window.refuseRating?{error:"Try rating again"}:{ok:true};
 export const adoptStarter=async()=>({});
 export const sizeBatch=async()=>({ok:true});
@@ -250,6 +254,8 @@ async function open(width, height, colorScheme = "dark", href = url) {
     if (target.origin !== origin) throw new Error("Unexpected external request");
     // WebKit also routes object URLs created by the in-browser photo editor.
     if (target.protocol === "blob:") return route.continue();
+    if (target.pathname === "/api/recipes/photos/10000000-0000-4000-8000-000000000005")
+      return route.fulfill({ path: resolve("app/icon.png") });
     if (target.pathname === "/api/ai/plan-week/save") {
       page.saved = route.request().postDataJSON();
       return route.fulfill({ json: { ok: true, created: ["meal"], skipped: 0 } });
@@ -647,6 +653,18 @@ try {
   await phone.emulateMedia({ colorScheme: "dark" });
   await button(phone, "Cook").tap();
   await capture(phone, "mobile-cook");
+  await phone.getByLabel("Choose photo for step 1", { exact: true }).setInputFiles(resolve("app/icon.png"));
+  await phone.getByAltText("Step 1", { exact: true }).waitFor();
+  await phone.waitForFunction(
+    () =>
+      window.stepChange?.base64?.startsWith("/9j/") &&
+      window.stepChange.stepId === window.recipe.steps_json[0].id &&
+      window.stepChange.revision === window.recipe.revision,
+  );
+  await button(phone, "Remove photo for step 1").tap();
+  await phone.waitForFunction(() => window.stepChange.base64 === null);
+  await phone.getByAltText("Step 1", { exact: true }).waitFor({ state: "hidden" });
+  console.log("Passed attaching and removing a private photo by saved step ID");
   await phone.emulateMedia({ colorScheme: "light" });
   await capture(phone, "mobile-cook-light");
   await phone.emulateMedia({ colorScheme: "dark" });

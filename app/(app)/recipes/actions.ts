@@ -132,6 +132,30 @@ export async function updateRecipe(recipeId: string, patch: RecipePatch) {
   return { ok: true };
 }
 
+export async function setStepPhoto(args: {
+  recipeId: string;
+  revision: string;
+  stepId: string;
+  base64: string | null;
+}) {
+  const { supabase } = await getUserOrRedirect();
+  if (
+    args.base64 !== null &&
+    (args.base64.length > (MAX_PHOTO_BYTES * 4) / 3 || !/^\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(args.base64))
+  ) {
+    return { error: "Choose a smaller JPEG and try again." };
+  }
+  const { data, error } = await supabase.rpc("set_step_photo", {
+    p_recipe: args.recipeId,
+    p_revision: args.revision,
+    p_step: args.stepId,
+    p_jpeg: args.base64 === null ? null : "data:image/jpeg;base64," + args.base64,
+  });
+  if (error) return { error: "Couldn’t change that photo. Check the latest saved recipe and try again." };
+  revalidatePath("/recipes/" + args.recipeId, "layout");
+  return { url: data as string | null };
+}
+
 // Photo-only updates keep the active cooking revision intact. An upload
 // replaces the private image and links it to the recipe atomically.
 export async function uploadRecipePhoto(args: { recipeId: string; base64: string; contentType: string }) {

@@ -3,26 +3,32 @@
 // Anthropic, Google Gemini, or any model accessible via the Vercel AI
 // Gateway with a single env change.
 //
+// Call sites MUST use roles (`getModel("fast" | "bulk" | "vision")`), never
+// provider slugs. Slugs live only in the catalog below (plus env overrides).
+//
 // Env vars (all optional except the API key for the chosen provider):
-//   AI_PROVIDER       — "xai" (default) | "openai" | "anthropic" | "google" | "gateway"
+//   AI_PROVIDER       — "xai" | "openai" | "anthropic" | "google" | "gateway"
+//                       Default is xai (XAI_API_KEY → api.x.ai /v1/responses).
+//                       Gateway bills Vercel credits even with BYOK, so a
+//                       leftover AI_PROVIDER=gateway is ignored when
+//                       XAI_API_KEY is set. Set AI_PROVIDER=gateway only
+//                       when you want Gateway and do not have an xAI key.
 //   AI_MODEL_FAST     — override the fast text/json model
-//   AI_MODEL_BULK     — override the model used for the plan-week generator
-//                       (defaults to AI_MODEL_FAST). Swap to a faster
-//                       non-reasoning model — e.g.
-//                       AI_MODEL_BULK=grok-4.20-0309-non-reasoning
-//                       on xAI — when 21-meal generations are timing out.
+//   AI_MODEL_BULK     — override the plan-week generator. Independent of
+//                       AI_MODEL_FAST so a Coach bump cannot put week
+//                       generation back on a reasoning model.
 //   AI_MODEL_VISION   — override the vision (image input) model
 //   AI_MODEL_IMAGE    — override the image-generation model
 //   AI_TEMPERATURE    — sampling temperature for text generations (default 0.4)
 //   AI_SEED           — fixed seed for repeatable outputs (optional; integer)
 //
-//   XAI_API_KEY              — required when AI_PROVIDER=xai (default)
+//   XAI_API_KEY              — required when using xAI (the default)
 //   OPENAI_API_KEY           — required when AI_PROVIDER=openai
 //   ANTHROPIC_API_KEY        — required when AI_PROVIDER=anthropic
 //   GOOGLE_GENERATIVE_AI_API_KEY — required when AI_PROVIDER=google
-//   AI_GATEWAY_API_KEY       — required when AI_PROVIDER=gateway
+//   AI_GATEWAY_API_KEY       — required only when AI_PROVIDER=gateway
 //
-// Gateway models use "provider/model-id" strings, e.g. "openai/gpt-4o-mini".
+// Gateway models use "provider/model-id" strings, e.g. "spacexai/grok-4.3".
 
 import type { ImageModel, LanguageModel } from "ai";
 import type { ProviderOptions } from "@ai-sdk/provider-utils";
@@ -33,17 +39,45 @@ import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { gateway } from "ai";
 
 export type AiProvider = "xai" | "openai" | "anthropic" | "google" | "gateway";
-// "fast"   — default text/json model, balanced quality/latency.
-// "bulk"   — used by plan-week's 21-recipe generator. Defaults to "fast"
-//            for each provider; override via AI_MODEL_BULK to swap in a
-//            faster non-reasoning variant when big plans time out.
-// "vision" — image-input capable model.
+// Capability roles — the only model identifiers call sites should use.
+// "fast"   — default text/json: coach, single recipes, pantry, insights.
+// "bulk"   — plan-week's 21-recipe generator. grok-4.3 with
+//            reasoningEffort "none" so JSON streams immediately. Do not
+//            point this at grok-4.6: that model defaults to high
+//            reasoning that cannot be disabled.
+// "vision" — image-input capable model (receipts, recipe photos).
 export type ModelRole = "fast" | "bulk" | "vision";
 
-const PROVIDER: AiProvider = (process.env.AI_PROVIDER as AiProvider) || "xai";
+const PROVIDERS = [
+  "xai",
+  "openai",
+  "anthropic",
+  "google",
+  "gateway",
+] as const satisfies readonly AiProvider[];
 
-// Sensible defaults per provider. Override per role via AI_MODEL_FAST /
-// AI_MODEL_VISION / AI_MODEL_IMAGE. For the gateway, the model strings use
+function isAiProvider(value: string): value is AiProvider {
+  return (PROVIDERS as readonly string[]).includes(value);
+}
+
+function currentProvider(): AiProvider {
+  const raw = process.env.AI_PROVIDER;
+  if (raw && !isAiProvider(raw)) {
+    throw new Error(`Unknown AI_PROVIDER: ${raw}`);
+  }
+  if (raw === "openai" || raw === "anthropic" || raw === "google") {
+    return raw;
+  }
+  // Gateway BYOK still requires paid Vercel credits. Prefer the user's
+  // xAI key whenever it is present, including leftover AI_PROVIDER=gateway.
+  if (raw === "gateway" && !process.env.XAI_API_KEY) {
+    return "gateway";
+  }
+  return "xai";
+}
+
+// Per-provider catalog keyed by role. Override a role via AI_MODEL_FAST /
+// AI_MODEL_BULK / AI_MODEL_VISION / AI_MODEL_IMAGE. Gateway strings use
 // "provider/model".
 const DEFAULTS: Record<
   AiProvider,
@@ -74,28 +108,103 @@ const DEFAULTS: Record<
     image: "imagen-3.0-generate-001",
   },
   gateway: {
-    fast: "xai/grok-4.3",
-    bulk: "xai/grok-4.3",
-    vision: "xai/grok-4.3",
-    image: "xai/grok-imagine-image-2.0",
+    fast: "spacexai/grok-4.3",
+    bulk: "spacexai/grok-4.3",
+    vision: "spacexai/grok-4.3",
+    image: "spacexai/grok-imagine-image-2.0",
   },
 };
 
-function modelName(role: ModelRole): string {
-  if (role === "fast")
-    return process.env.AI_MODEL_FAST || (DEFAULTS[PROVIDER].fast as string);
-  if (role === "bulk") {
-    return (
-      process.env.AI_MODEL_BULK ||
-      process.env.AI_MODEL_FAST ||
-      (DEFAULTS[PROVIDER].bulk as string)
-    );
-  }
-  return process.env.AI_MODEL_VISION || (DEFAULTS[PROVIDER].vision as string);
+function catalogModel(
+  provider: AiProvider,
+  role: ModelRole | "image",
+): string | null {
+  return DEFAULTS[provider][role];
 }
 
-function imageModelName(): string | null {
-  return process.env.AI_MODEL_IMAGE || DEFAULTS[PROVIDER].image;
+function envOverride(name: string): string | undefined {
+  const v = process.env[name];
+  return v && v.length > 0 ? v : undefined;
+}
+
+// Retired / reasoning slugs that stall week-plan JSON. Env leftovers
+// from the 4.20 non-reasoning family and May 15 4.1-fast redirects remap
+// onto the catalog row. grok-4.6 remaps because it cannot disable
+// reasoning. grok-4.3 is the catalog bulk id; call sites pass
+// reasoningEffort "none".
+function bareModelId(slug: string): string {
+  const slash = slug.lastIndexOf("/");
+  return slash >= 0 ? slug.slice(slash + 1) : slug;
+}
+
+export function isReasoningBulkSlug(slug: string): boolean {
+  const id = bareModelId(slug);
+  if (id.includes("non-reasoning")) return false;
+  if (id.includes("reasoning")) return true;
+  return /^(grok-4)(\.3|\.5|\.6)?(-latest|-0709)?$/.test(id);
+}
+
+export function isRetiredBulkSlug(slug: string): boolean {
+  const id = bareModelId(slug);
+  if (/grok-4\.20-.*non-reasoning/.test(id)) return true;
+  switch (id) {
+    case "grok-4.1-fast-non-reasoning":
+    case "grok-4-1-fast-non-reasoning":
+    case "grok-4-fast-non-reasoning":
+      return true;
+    default:
+      return false;
+  }
+}
+
+function coerceBulkSlug(slug: string, provider: AiProvider): string {
+  if (!isReasoningBulkSlug(slug) && !isRetiredBulkSlug(slug)) return slug;
+  return catalogModel(provider, "bulk") as string;
+}
+
+// Live Gateway catalog uses spacexai/*, not xai/*. A leftover xai/ prefix
+// 410s the same way an unknown model id does.
+function withGatewayPrefix(slug: string): string {
+  if (slug.startsWith("spacexai/")) return slug;
+  if (slug.startsWith("xai/")) return `spacexai/${slug.slice(4)}`;
+  if (slug.includes("/")) return slug;
+  return `spacexai/${slug}`;
+}
+
+// Resolved slug for a role. Exported for tests and telemetry — generation
+// call sites should keep using getModel(role).
+export function getModelId(role: ModelRole): string {
+  const provider = currentProvider();
+  let slug: string;
+  switch (role) {
+    case "fast":
+      slug =
+        envOverride("AI_MODEL_FAST") ?? (catalogModel(provider, "fast") as string);
+      break;
+    case "bulk": {
+      const raw =
+        envOverride("AI_MODEL_BULK") ?? (catalogModel(provider, "bulk") as string);
+      slug = coerceBulkSlug(raw, provider);
+      break;
+    }
+    case "vision":
+      slug =
+        envOverride("AI_MODEL_VISION") ??
+        (catalogModel(provider, "vision") as string);
+      break;
+    default: {
+      const _exhaustive: never = role;
+      throw new Error(`Unknown model role: ${_exhaustive}`);
+    }
+  }
+  return provider === "gateway" ? withGatewayPrefix(slug) : bareModelId(slug);
+}
+
+export function getImageModelId(): string | null {
+  const provider = currentProvider();
+  const slug = envOverride("AI_MODEL_IMAGE") ?? catalogModel(provider, "image");
+  if (!slug) return null;
+  return provider === "gateway" ? withGatewayPrefix(slug) : bareModelId(slug);
 }
 
 function requireKey(name: string, label: string): string {
@@ -148,13 +257,17 @@ function ensureGoogle() {
 }
 
 // Returns a LanguageModel ready for `generateObject` / `generateText` /
-// `streamText`. Pick "fast" for text + JSON outputs and "vision" for any
-// call that includes image inputs.
+// `streamText`. Pick "fast" for text + JSON, "bulk" for week-scale JSON,
+// and "vision" for any call that includes image inputs.
 export function getModel(role: ModelRole): LanguageModel {
-  const name = modelName(role);
-  switch (PROVIDER) {
+  const name = getModelId(role);
+  const provider = currentProvider();
+  switch (provider) {
     case "xai":
-      return ensureXai()(name);
+      // Chat Completions is legacy. Production 410s were empty-body
+      // Gone from that endpoint (and from deprecated live-search
+      // search_parameters). The console-listed models are on /v1/responses.
+      return ensureXai().responses(name);
     case "openai":
       return ensureOpenAI()(name);
     case "anthropic":
@@ -162,36 +275,28 @@ export function getModel(role: ModelRole): LanguageModel {
     case "google":
       return ensureGoogle()(name);
     case "gateway":
-      requireKey("AI_GATEWAY_API_KEY", "Vercel AI Gateway API key");
       return gateway(name);
-    default:
-      throw new Error(`Unknown AI_PROVIDER: ${PROVIDER}`);
+    default: {
+      const _exhaustive: never = provider;
+      throw new Error(`Unknown AI_PROVIDER: ${_exhaustive}`);
+    }
   }
-}
-
-// xAI Imagine models reject `size` and want `aspectRatio` instead. Other
-// providers (OpenAI DALL·E, Google Imagen) still take a pixel size.
-export function getImageGenerationParams():
-  | { aspectRatio: "1:1" }
-  | { size: "1024x1024" } {
-  const name = imageModelName() ?? "";
-  if (
-    PROVIDER === "xai" ||
-    name.startsWith("xai/") ||
-    name.includes("grok-imagine")
-  ) {
-    return { aspectRatio: "1:1" };
-  }
-  return { size: "1024x1024" };
 }
 
 // Image generation model, or null if the configured provider doesn't ship
 // one. Use with `experimental_generateImage` from the AI SDK.
+export function getImageGenerationParams(): { aspectRatio: "1:1" } | { size: "1024x1024" } {
+  return currentProvider() === "xai" || getImageModelId()?.includes("grok-imagine")
+    ? { aspectRatio: "1:1" }
+    : { size: "1024x1024" };
+}
+
 export function getImageModel(): ImageModel | null {
-  const name = imageModelName();
+  const name = getImageModelId();
   if (!name) return null;
+  const provider = currentProvider();
   try {
-    switch (PROVIDER) {
+    switch (provider) {
       case "xai":
         return ensureXai().imageModel(name);
       case "openai":
@@ -201,13 +306,15 @@ export function getImageModel(): ImageModel | null {
       case "anthropic":
         return null;
       case "gateway":
-        requireKey("AI_GATEWAY_API_KEY", "Vercel AI Gateway API key");
         return gateway.imageModel(name);
+      default: {
+        const _exhaustive: never = provider;
+        throw new Error(`Unknown AI_PROVIDER: ${_exhaustive}`);
+      }
     }
   } catch {
     return null;
   }
-  return null;
 }
 
 // Default sampling settings — kept consistent across providers so swapping
@@ -223,37 +330,63 @@ export function getModelOpts(): { temperature: number; seed?: number } {
 }
 
 // Provider-specific options passed straight through to generateText /
-// generateObject / streamText. Today this enables live web search for
-// providers that support it natively.
+// generateObject / streamText. Today this covers xAI reasoningEffort
+// and, on Gateway only, optional live-search flags.
 //
-// Default-on for xAI (the photo-passthrough chain leans on the model
-// returning image_url from search results — no search means no
-// passthrough). Set AI_DISABLE_SEARCH=true to opt out globally, OR pass
-// { disableSearch: true } per call for routes where the search latency
-// is too costly (e.g. plan-week generates 21 recipes; with auto-search
-// per recipe the model spends 60+ seconds searching before any token
-// streams to the client).
+// xAI deprecated Live Search (`search_parameters`) on chat completions
+// in favor of Agent Tools on the Responses API. Sending that field can
+// 410 the call. Direct xAI therefore never sends searchParameters;
+// omitting tools on xai.responses() keeps search off. Gateway may still
+// honor the xai.searchParameters namespace.
+//
+// reasoningEffort is opt-in. Plan-week preview/refine pass "none" so
+// grok-4.3 streams JSON immediately. Recipe routes omit it.
+export const REASONING_EFFORTS = ["none", "low", "medium", "high"] as const;
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+
 export function getProviderOptions(opts?: {
   disableSearch?: boolean;
+  reasoningEffort?: ReasoningEffort;
+  modelId?: string;
 }): ProviderOptions {
-  const globallyDisabled = process.env.AI_DISABLE_SEARCH === "true";
-  if (globallyDisabled || opts?.disableSearch) return {};
-  switch (PROVIDER) {
+  const searchOff =
+    process.env.AI_DISABLE_SEARCH === "true" || Boolean(opts?.disableSearch);
+  const provider = currentProvider();
+  const reasoning =
+    opts?.reasoningEffort != null
+      ? { reasoningEffort: opts.reasoningEffort }
+      : {};
+  switch (provider) {
     case "xai":
-      return {
+      return Object.keys(reasoning).length > 0 ? { xai: reasoning } : {};
+    case "gateway": {
+      const xaiOptions = {
         xai: {
-          searchParameters: { mode: "auto", returnCitations: true },
+          searchParameters: searchOff
+            ? { mode: "off" }
+            : { mode: "auto", returnCitations: true },
+          ...reasoning,
         },
       };
-    default:
-      // OpenAI / Anthropic / Google search wiring varies per provider and
-      // is left to the user (e.g. AI_MODEL_FAST=gpt-4o-search-preview).
+      const pinXai =
+        opts?.modelId != null && opts.modelId.startsWith("spacexai/");
+      return pinXai
+        ? { ...xaiOptions, gateway: { only: ["xai"] } }
+        : xaiOptions;
+    }
+    case "openai":
+    case "anthropic":
+    case "google":
       return {};
+    default: {
+      const _exhaustive: never = provider;
+      throw new Error(`Unknown AI_PROVIDER: ${_exhaustive}`);
+    }
   }
 }
 
 // Useful for clients that need to know which provider is wired up
 // (telemetry, debug pages, etc).
 export function getProviderId(): AiProvider {
-  return PROVIDER;
+  return currentProvider();
 }

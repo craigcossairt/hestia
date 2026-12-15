@@ -59,8 +59,8 @@ Enable a service only if you're comfortable sending the corresponding inputs to 
 | AI via OpenAI | `AI_PROVIDER=openai` and `OPENAI_API_KEY` |
 | AI via Anthropic | `AI_PROVIDER=anthropic` and `ANTHROPIC_API_KEY` |
 | AI via Google | `AI_PROVIDER=google` and `GOOGLE_GENERATIVE_AI_API_KEY` |
-| AI via Vercel AI Gateway | `AI_PROVIDER=gateway` and `AI_GATEWAY_API_KEY` |
-| Food photos | Optional `BRAVE_SEARCH_API_KEY` and `PEXELS_API_KEY`. AI images require an image-capable provider. |
+| AI via Vercel AI Gateway | `AI_PROVIDER=gateway` and `AI_GATEWAY_API_KEY`. Leave `XAI_API_KEY` unset to use the gateway. |
+| Food photos | Optional `PEXELS_API_KEY`. Wikimedia Commons search works without a key. AI images require an image-capable provider. |
 | USDA lookup | `USDA_API_KEY` |
 | Kroger prices and cart | `KROGER_CLIENT_ID` and `KROGER_CLIENT_SECRET`. Register `/api/kroger/oauth/callback` under the exact app origin. Users select a store and connect their own account for cart access. |
 | Scheduled daily insights | A model provider, `CRON_SECRET` and a server-only `SUPABASE_SERVICE_ROLE_KEY` or `SUPABASE_SECRET_KEY`. [vercel.json](./vercel.json) declares a daily call at 14:00 UTC. Omit that schedule from deployments that will never run it. |

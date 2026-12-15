@@ -2,6 +2,7 @@ import "./kitchen.css";
 import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { getRevision } from "./kitchen-actions";
+import { withStepPhotos } from "@/lib/recipes/step-photos";
 import { CookShell } from "@/components/recipe/cook-shell";
 import { getViewer } from "@/lib/supabase/viewer";
 import { dateInTimeZone, normalizeTimeZone } from "@/lib/dates";
@@ -34,7 +35,7 @@ export async function RecipePage({
       id, owner_id, name, photo_url, revision, flow_json, origin, recipe_notes,
       yield_confirmed, nutrition_source, tips_json, family_notes_json, source_url,
       ingredients_json, steps_json, kcal, protein, carbs, fat, time_min, prep_min,
-      cook_min, servings, tags, created_at, has_source_text, recipe_originals(recipe_id)
+      cook_min, servings, tags, created_at, has_source_text, recipe_originals(recipe_id), recipe_dishes(id,step_id)
     `,
       )
       .eq("id", id)
@@ -76,7 +77,12 @@ export async function RecipePage({
   if ([recipeResult, stock, profileResult, slots, history, versions, stars].some((r) => r.error))
     throw new Error("Couldn’t check your recipe, meal or household. Please retry.");
   if (!recipeResult.data) notFound();
-  const { recipe_originals: original, has_source_text: hasSource, ...row } = recipeResult.data;
+  const {
+    recipe_originals: original,
+    recipe_dishes: photos,
+    has_source_text: hasSource,
+    ...row
+  } = recipeResult.data;
   const hasScan = !!(Array.isArray(original) ? original.length : original);
   const context = cookingContext(id, requested, (slots.data ?? []) as CookingSlot[]);
   const batchRevision = context.target?.recipe_revision;
@@ -103,7 +109,7 @@ export async function RecipePage({
       : [];
   recipe.flow_json = flowSchema.safeParse(recipe.flow_json).data ?? null;
   recipe.ingredients_json ??= [];
-  recipe.steps_json ??= [];
+  recipe.steps_json = withStepPhotos(recipe.steps_json ?? [], previous ? null : photos);
   recipe.servings = recipe.servings || 1;
   const starter =
     recipe.origin === "seed" && !recipe.yield_confirmed && !versions.data?.length

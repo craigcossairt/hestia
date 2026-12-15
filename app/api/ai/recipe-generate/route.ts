@@ -5,7 +5,7 @@ import { generateObject } from "ai";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { checkAiQuota } from "@/lib/ai/quota";
-import { getModel, getModelOpts, getProviderOptions } from "@/lib/ai/provider";
+import { getModel, getModelOpts, getProviderOptions, getModelId } from "@/lib/ai/provider";
 import { normalizeGeneratedRecipe } from "@/lib/recipes/normalize-generated-recipe";
 import { generateRecipePrompt, RecipeSchema } from "@/lib/ai/prompts/recipe";
 import type { FamilyMember } from "@/lib/family";
@@ -74,7 +74,10 @@ export async function POST(req: NextRequest) {
         // resolveRecipePhoto(). Search has been known to surface opaque
         // "Gone" / 503 errors from blocked hosts even when generation
         // would succeed without it (same fix as recipe-parse).
-        providerOptions: getProviderOptions({ disableSearch: true }),
+        providerOptions: getProviderOptions({
+          disableSearch: true,
+          modelId: getModelId("fast"),
+        }),
         ...getModelOpts(),
         prompt: generateRecipePrompt({
           prompt: parsed.data.prompt,

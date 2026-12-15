@@ -6,6 +6,7 @@ import { experimental_useObject as useObject } from "@ai-sdk/react";
 import { Sparkles, Plus, Minus, Check } from "lucide-react";
 import { Dialog, H, Body, Btn, Label, Mono } from "@/components/ds";
 import { PlanRefinementSchema } from "@/lib/ai/prompts/refine-plan";
+import { GATEWAY_CREDITS_WEEK_PLAN_MESSAGE, isGatewayCreditsError } from "@/lib/plan/week-stream-watch";
 import { refineDiffWipesPlan } from "@/lib/plans/household-rescale";
 
 interface RefinePlanModalProps {
@@ -159,6 +160,9 @@ function RefinePlanSession({
       lower.includes("429")
     ) {
       return "Hit a rate limit on the AI provider. Wait a minute and try again.";
+    }
+    if (isGatewayCreditsError(raw)) {
+      return GATEWAY_CREDITS_WEEK_PLAN_MESSAGE;
     }
     return raw;
   }

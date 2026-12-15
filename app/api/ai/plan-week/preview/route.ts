@@ -3,12 +3,13 @@ import { selectDiners, conflicts } from "@/lib/recipes/diners";
 import { addDays, dateInTimeZone, isCalendarDate, mondayOfWeek, normalizeTimeZone } from "@/lib/dates";
 import { nutritionContext } from "@/lib/ai/nutrition-context";
 import { type NextRequest } from "next/server";
-import { streamObject } from "ai";
+import { streamText } from "ai";
 import { createClient } from "@/lib/supabase/server";
 import { checkAiQuota } from "@/lib/ai/quota";
-import { getModel, getModelOpts, getProviderOptions } from "@/lib/ai/provider";
-import { PlanWeekSchema, planWeekPrompt, type PlanSlot } from "@/lib/ai/prompts/plan-week";
+import { getModel, getModelOpts, getProviderOptions, getProviderId, getModelId } from "@/lib/ai/provider";
+import { planWeekPrompt, type PlanSlot } from "@/lib/ai/prompts/plan-week";
 import { buildProgramContext } from "@/lib/programs";
+import { weekPlanTextStreamResponse } from "@/lib/plan/week-preview-stream";
 import type { FamilyMember } from "@/lib/family";
 
 // Streams the AI's plan as it's generated. The client renders meal cards
@@ -133,15 +134,31 @@ export async function POST(req: NextRequest) {
   const quota = await checkAiQuota(supabase, user.id);
   if (!quota.ok && quota.response) return quota.response;
 
-  const result = streamObject({
+  // useObject concatenates a JSON *text* stream and parsePartialJsons it.
+  // streamObject / Output.object send xAI json_schema (strict). That path
+  // either buffers the whole 21-recipe blob or 400s; toTextStreamResponse
+  // then swallows the error and the client sees an empty 200 (0 meals).
+  // Plain streamText emits `{ "meals": [` token-by-token. /save still
+  // validates PlanWeekSchema.
+  //
+  // Do not pass abortSignal: req.signal — Next.js can abort the incoming
+  // Request when this handler returns the streaming Response.
+  const modelId = getModelId("bulk");
+  const provider = getProviderId();
+  console.info("plan-week/preview", { model: modelId, role: "bulk", provider });
+  const result = streamText({
     model: getModel("bulk"),
-    schema: PlanWeekSchema,
     // Disable search for the bulk plan generator. With auto-search the
     // model issues a search per recipe BEFORE streaming any tokens, which
-    // can stack 60+ seconds of dead time. The photo chain still has Brave
-    // + Pexels as fast/free fallbacks. Single-recipe routes keep search
-    // on (one search, much shorter).
-    providerOptions: getProviderOptions({ disableSearch: true }),
+    // can stack 60+ seconds of dead time. The photo chain still has Pexels
+    // + Wikimedia Commons as fast/free fallbacks.
+    // reasoningEffort none: grok-4.3 otherwise thinks before the first
+    // JSON token and blows the 300s budget.
+    providerOptions: getProviderOptions({
+      disableSearch: true,
+      reasoningEffort: "none",
+      modelId,
+    }),
     ...getModelOpts(),
     prompt: planWeekPrompt({
       week_dates: dates,
@@ -171,5 +188,10 @@ export async function POST(req: NextRequest) {
     }),
   });
 
-  return result.toTextStreamResponse();
+  return weekPlanTextStreamResponse({
+    fullStream: result.fullStream,
+    headers: { "X-Hestia-Model": modelId, "X-Hestia-Provider": provider },
+    modelId,
+    provider,
+  });
 }

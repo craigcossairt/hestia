@@ -54,6 +54,7 @@ export function TimerStrip({
 }
 
 export function CookingStep({
+  attachment,
   actions,
   step,
   session,
@@ -67,6 +68,7 @@ export function CookingStep({
   advance,
   immersive,
 }: {
+  attachment?: React.ReactNode;
   actions: Action[];
   step: Action;
   session: Session;
@@ -164,6 +166,7 @@ export function CookingStep({
       <p aria-live="polite" aria-atomic="true" className="cookbook instruction">
         {step.text}
       </p>
+      {attachment}
       {step.equipment && <p className="text-ink-3 text-sm my-2">{step.equipment}</p>}
       <div className="flex flex-wrap gap-x-4">
         <Inputs actions={actions} action={step} go={go} />

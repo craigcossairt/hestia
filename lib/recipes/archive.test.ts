@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { packRecipe, inspectArchive, checkedRecord } from "./archive";
+import { withStepPhotos } from "./step-photos";
 import { shareRecipe } from "./share";
 import { SEED_RECIPES } from "../seed/recipes";
 import type { Recipe } from "../types/database";
@@ -27,6 +28,27 @@ const record = packRecipe(recipe, { scan, photo: scan, saved: true });
 const header = { format: "hestia", version: 1, archive: randomUUID() };
 const footer = { kind: "end", count: 1 };
 const file = (...rows: unknown[]) => new Blob(rows.map((r) => JSON.stringify(r) + "\n"));
+test("private step photos follow the instruction ID and round-trip through an archive", async () => {
+  const step = recipe.steps_json[0].id!;
+  const restored = packRecipe(recipe, { saved: true, stepPhotos: [{ step, photo: scan }] });
+  assert.deepEqual(checkedRecord(restored).step_photos, [{ step, photo: scan }]);
+  assert.equal((await inspectArchive(file(header, restored, footer))).photos, 1);
+  assert.throws(() => checkedRecord({ ...restored, step_photos: [{ step: "missing", photo: scan }] }));
+  assert.throws(() =>
+    checkedRecord({
+      ...restored,
+      step_photos: [
+        { step, photo: scan },
+        { step, photo: scan },
+      ],
+    }),
+  );
+  const id = randomUUID();
+  const reordered = withStepPhotos([...recipe.steps_json].reverse(), [{ id, step_id: step }]);
+  assert.equal(reordered.at(-1)?.photo_url, "/api/recipes/photos/" + id);
+  assert.equal(reordered[0].photo_url, undefined);
+});
+
 test("portable recipe holds the source and checked chart without a household record", async () => {
   const blob = file(header, record, footer);
   assert.deepEqual(await inspectArchive(blob), { count: 1, notes: 0, photos: 1, links: 0, scans: 1 });

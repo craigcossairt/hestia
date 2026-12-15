@@ -52,6 +52,8 @@ Choose **Source and versions** on a recipe for a readable Markdown copy. It omit
 5. Select **Restore copies**. Each recipe is restored as a private copy in its own transaction. Retry an interrupted import with the **same file and account**. The receipt for each completed entry prevents duplicates. A newly generated archive has a different ID and creates another set of copies.
 6. Compare one edited recipe, one starter, one scan and one photo with the source account. Verify that only the requested notes arrived. Open Flow and double the portion count. Test an interruption and a retry before relying on a backup.
 
+Photos added to saved steps are private. They save immediately, stay attached when you reorder steps, and travel with the recipe in the archive. Deleting a step removes its photo.
+
 The archive excludes prior revisions, drafts, ratings, family settings, private coaching, cooking logs, meal plans, shopping and inventory. For a full recovery, keep backups of Postgres, Supabase Storage objects, configuration and service settings. Rehearse restoring those separately.
 
 ## Upgrading
@@ -65,7 +67,7 @@ Apply the following files from [supabase/migrations](../supabase/migrations) exa
 | `20261215000100_kitchen.sql` | IDs and version history, original yields preserved, batch amounts and portions |
 | `20261215000200_appearance.sql` | System appearance, Dusk default and optional Inventory shortcut |
 | `20261215000300_capture.sql` | Private drafts and original scans |
-| `20261215000400_archive.sql` | Private dish images, export index, restore receipts |
+| `20261215000400_archive.sql` | Private dish and step photos, export index, restore receipts |
 | `20261215000500_library.sql` | Search, pantry filters and household library |
 | `20261215000600_shopping.sql` | Flexible dinners, dated demand, checkoffs and extras |
 | `20261215000700_portions.sql` | Prepared food, frozen portions, reservations and historical quantities |

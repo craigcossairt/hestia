@@ -9,7 +9,7 @@ import { generateObject } from "ai";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { checkAiQuota } from "@/lib/ai/quota";
-import { getModel, getModelOpts, getProviderOptions } from "@/lib/ai/provider";
+import { getModel, getModelOpts, getProviderOptions, getModelId } from "@/lib/ai/provider";
 import { sourcePhoto } from "@/lib/recipes/capture-schema";
 import { transcription } from "@/lib/recipes/capture";
 import { TranscriptionSchema, parseRecipeFromPhotoPrompt } from "@/lib/ai/prompts/recipe";
@@ -46,7 +46,10 @@ export async function POST(req: NextRequest) {
         // a cookbook page that's pointless — disable so we don't burn
         // search budget or surface opaque "Gone" errors from blocked
         // crawls.
-        providerOptions: getProviderOptions({ disableSearch: true }),
+        providerOptions: getProviderOptions({
+          disableSearch: true,
+          modelId: getModelId("vision"),
+        }),
         ...getModelOpts(),
         messages: [
           {

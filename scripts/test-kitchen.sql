@@ -84,6 +84,7 @@ begin
  r:=jsonb_build_object('source',src,'origin','family','name','Lemon dressing','servings',2,
   'yield_confirmed',true,'saved',true,'tags','[]'::jsonb,'source_text','In her own words',
   'ingredients','[{"id":"a","qty":1,"unit":"each","name":"Lemon"}]'::jsonb,'steps','[{"id":"s","text":"Juice lemon."}]'::jsonb,
+  'step_photos','[{"step":"s","photo":"data:image/jpeg;base64,/9j/"}]'::jsonb,
   'original_photo','data:image/jpeg;base64,/9j/','dish','data:image/jpeg;base64,/9j/','notes','Try lime');
  rid:=restore_recipe_copy(archive,r);
  if src=rid or not exists(select 1 from recipe_archive_index() where id=rid and has_notes) or
@@ -92,6 +93,14 @@ begin
    and recipe_notes='Try lime' and owner_id=auth.uid() and ingredients_json#>>'{0,id}'='a') then raise exception 'Incomplete archive restore'; end if;
  if not exists(select 1 from recipe_dishes where recipe_id=rid and id=rid and dish=r->>'dish') then raise exception 'Missing dish';end if;
  select revision into version from recipes where id=rid;
+ if not exists(select 1 from recipe_dishes where recipe_id=rid and step_id='s') then raise exception 'Missing step photo';end if;
+ path:=set_step_photo(rid,version,'s','data:image/jpeg;base64,/9j/Aw==');
+ if not exists(select 1 from recipe_dishes where recipe_id=rid and step_id='s' and '/api/recipes/photos/'||id=path)
+  or (select count(*) from recipe_dishes where recipe_id=rid)<>2 then raise exception 'Step photo should coexist with cover';end if;
+ begin
+   perform set_step_photo(rid,gen_random_uuid(),'s',null);
+   raise exception 'Stale step change';
+ exception when raise_exception then if sqlerrm <> 'Reload the latest recipe and choose a saved step' then raise;end if;end;
  path:=attach_recipe_dish(rid,'data:image/jpeg;base64,/9j/AQ==');
  if not exists(select 1 from recipes where id=rid and revision=version and photo_url=path)
   or not exists(select 1 from recipe_dishes where recipe_id=rid and '/api/recipes/photos/'||id=path and dish like '%AQ==')
@@ -108,6 +117,8 @@ begin
  exception when raise_exception then if sqlerrm <> 'Choose one of your own recipes' then raise; end if; end;
  perform set_config('request.jwt.claim.sub','12100000-0000-4000-8000-000000000003',true);
  update recipes set photo_url=null where id=rid;
+ if not exists(select 1 from recipe_dishes where recipe_id=rid and step_id='s') then raise exception 'Cover removal deleted step image';end if;
+ update recipes set steps_json='[{"id":"new","text":"Use a juicer."}]'::jsonb where id=rid;
  if exists(select 1 from recipe_dishes where recipe_id=rid) or not exists(select 1 from recipe_originals where recipe_id=rid)
   then raise exception 'Dish removal changed source scan or failed';end if;
 end $$;

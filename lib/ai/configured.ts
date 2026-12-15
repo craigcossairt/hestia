@@ -9,6 +9,7 @@ const keyByProvider: Record<AiProvider, string> = {
 };
 
 export function hasAIProvider(env: Record<string, string | undefined> = process.env) {
-  const provider = env.AI_PROVIDER || "xai";
+  const selected = env.AI_PROVIDER || "xai";
+  const provider = selected === "gateway" && env.XAI_API_KEY?.trim() ? "xai" : selected;
   return Object.hasOwn(keyByProvider, provider) && !!env[keyByProvider[provider as AiProvider]]?.trim();
 }

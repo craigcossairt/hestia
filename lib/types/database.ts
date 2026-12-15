@@ -1,6 +1,6 @@
-// Hand-rolled DB types matching supabase/migrations/0001_init.sql.
-// Replace with `supabase gen types typescript --project-id … > database.ts` once
-// the Supabase project is provisioned.
+// Application types for the household and cookbook migrations.
+// Regenerate with `supabase gen types typescript --project-id … > database.ts`
+// when possible.
 
 export type Sex = "male" | "female" | "other";
 export type Activity = "sedentary" | "light" | "moderate" | "active" | "very_active";
@@ -26,6 +26,12 @@ export interface Profile {
   carbs_target: number | null;
   fat_target: number | null;
   dietary_restrictions: string[];
+  allergies: string[];
+  disliked_foods: string[];
+  medical_conditions: string[];
+  active_programs: string[];
+  // Stored as jsonb; shape is FamilyMember[] in lib/family (avoid circular import).
+  family_json: unknown[];
   schedule_json: Record<string, unknown>;
   accent_preset: AccentPreset;
   theme_mode: ThemeMode;
@@ -58,6 +64,8 @@ export interface Step {
   timer_note?: string;
   text: string;
   timer_sec?: number;
+  /** Optional display URL. New attachments are private, stored separately by step ID. */
+  photo_url?: string | null;
 }
 
 export interface Recipe {
@@ -124,6 +132,8 @@ export interface MealLog {
   logged_at: string;
   recipe_id: string | null;
   custom_name: string | null;
+  slot: Slot | null;
+  family_member_id: string | null;
   kcal: number | null;
   protein: number | null;
   carbs: number | null;

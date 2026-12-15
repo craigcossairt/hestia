@@ -1,3 +1,4 @@
+import { withStepPhotos } from "@/lib/recipes/step-photos";
 import { notFound, redirect } from "next/navigation";
 import { recipeHref } from "@/lib/plans/meal-link";
 import Link from "next/link";
@@ -21,7 +22,11 @@ export default async function EditRecipePage({
   } = await supabase.auth.getUser();
   if (!user) redirect("/login");
 
-  const { data: recipe } = await supabase.from("recipes").select("*").eq("id", id).maybeSingle();
+  const { data: recipe } = await supabase
+    .from("recipes")
+    .select("*,recipe_dishes(id,step_id)")
+    .eq("id", id)
+    .maybeSingle();
 
   if (!recipe) notFound();
   // Owner-only: bounce back to the detail page if someone tries to edit
@@ -37,7 +42,8 @@ export default async function EditRecipePage({
           {recipe.name}
         </H>
         <Body size="sm" dim>
-          Save to create a revision. Dish photo uploads appear immediately.{" "}
+          Save to create a revision. Dish and step photos save immediately. Save new steps before adding a
+          photo.{" "}
           <Link href={back} className="underline underline-offset-2 hover:text-ink">
             Back to recipe
           </Link>
@@ -62,7 +68,7 @@ export default async function EditRecipePage({
           carbs: recipe.carbs,
           fat: recipe.fat,
           ingredients: (recipe.ingredients_json ?? []) as Ingredient[],
-          steps: (recipe.steps_json ?? []) as Step[],
+          steps: withStepPhotos((recipe.steps_json ?? []) as Step[], recipe.recipe_dishes),
           tags: recipe.tags ?? [],
           tips: recipe.tips_json ?? [],
         }}

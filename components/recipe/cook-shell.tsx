@@ -32,6 +32,7 @@ import { FamilyNotes } from "./family-notes";
 import { TipsList } from "./tips-list";
 import { MealContext, mealDay } from "./meal-context";
 import { IngredientList } from "./ingredient-list";
+import { StepPhoto, StepPhotoControl } from "./step-photo-control";
 import { TimerStrip, CookingStep } from "./cooking-step";
 import { FlowChart } from "./flow-chart";
 import { SourceVersions } from "./source-versions";
@@ -302,6 +303,20 @@ export function CookShell({
     <CookingStep
       actions={actions}
       step={step}
+      attachment={
+        owned && !stale && !prepared && step.step.id ? (
+          <StepPhotoControl
+            key={step.id}
+            recipeId={recipe.id}
+            revision={recipe.revision}
+            stepId={step.step.id}
+            number={step.number}
+            photoUrl={step.step.photo_url}
+          />
+        ) : (
+          <StepPhoto number={step.number} url={step.step.photo_url} />
+        )
+      }
       session={session}
       clock={clock}
       go={go}
@@ -338,6 +353,7 @@ export function CookShell({
               {a.step.section && actions[i - 1]?.step.section !== a.step.section && (
                 <h3 className="font-semibold mb-3">{a.step.section}</h3>
               )}
+              <StepPhoto number={a.number} url={a.step.photo_url} />
               {prepared ? (
                 <div className="method-line">
                   <span className="step-numeral">{a.number}</span>

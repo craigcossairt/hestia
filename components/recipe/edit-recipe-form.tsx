@@ -11,10 +11,18 @@ import {
   recalculateRecipeMacros,
   type RecipePatch,
 } from "@/app/(app)/recipes/actions";
+import { StepPhotoControl } from "./step-photo-control";
+import { newEditableStep } from "@/lib/recipes/editable-step";
+import { quantity } from "@/lib/recipes/amount";
+import { RECIPE_UNIT_OPTIONS } from "@/lib/recipes/quantity";
 import { preparePhoto } from "@/lib/recipes/photo";
 import type { Ingredient, Step, NutritionSource } from "@/lib/types/database";
 import type { ParsedIngredient } from "@/lib/recipes/parse-ingredient-line";
-import { parseIngredientLine, parseIngredientPaste } from "@/lib/recipes/parse-ingredient-line";
+import {
+  leadingNumber,
+  parseIngredientLine,
+  parseIngredientPaste,
+} from "@/lib/recipes/parse-ingredient-line";
 import { parseStepTimer, stepTimer } from "@/lib/recipes/parse-step-timer";
 import { combineStepTimer, splitStepTimer } from "@/lib/recipes/step-timer-display";
 import { normalizeIngredients, normalizeSteps, normalizeTips } from "@/lib/recipes/normalize-recipe-form";
@@ -37,6 +45,13 @@ const COMMON_TAGS = [
 ];
 
 const AISLE_OPTIONS = ["produce", "protein", "dairy", "pantry", "frozen", "spices", "bakery"] as const;
+
+function readAmount(raw: string) {
+  const text = raw.trim();
+  if (!text || text === "0") return 0;
+  const parsed = leadingNumber(text);
+  return parsed && !parsed.rest.trim() ? parsed.value : null;
+}
 
 interface InitialRecipe {
   name: string;
@@ -89,6 +104,7 @@ export function EditRecipeForm({ recipeId, initial, back }: EditRecipeFormProps)
   const [macroPending, startMacro] = useTransition();
   const [status, setStatus] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [qtyDrafts, setQtyDrafts] = useState<Record<number, string>>({});
 
   const totalMin =
     form.prep_min === initial.prep_min && form.cook_min === initial.cook_min
@@ -121,13 +137,37 @@ export function EditRecipeForm({ recipeId, initial, back }: EditRecipeFormProps)
   function parseIngredientRow(index: number, raw: string) {
     const parsed = parseIngredientLine(raw);
     if (!parsed) return;
+    setQtyDrafts((prev) => {
+      const next = { ...prev };
+      delete next[index];
+      return next;
+    });
     setForm((cur) => ({
       ...cur,
       ingredients: cur.ingredients.map((x, j) => (j === index ? mergeParsedIngredient(x, parsed) : x)),
     }));
   }
 
+  function commitQtyDraft(index: number, raw: string) {
+    const parsed = readAmount(raw);
+    if (parsed == null) return;
+    setQtyDrafts((prev) => {
+      const next = { ...prev };
+      delete next[index];
+      return next;
+    });
+    setForm((cur) => ({
+      ...cur,
+      ingredients: cur.ingredients.map((x, j) =>
+        j === index
+          ? { ...x, qty: parsed, amount_kind: parsed > 0 ? "exact" : "unknown", qty_max: undefined }
+          : x,
+      ),
+    }));
+  }
+
   function parseAllIngredients() {
+    setQtyDrafts({});
     setForm((cur) => ({
       ...cur,
       ingredients: cur.ingredients.map((ing) => {
@@ -144,6 +184,7 @@ export function EditRecipeForm({ recipeId, initial, back }: EditRecipeFormProps)
     e.preventDefault();
     const rows = parseIngredientPaste(text);
     if (rows.length === 0) return;
+    setQtyDrafts({});
     setForm((cur) => {
       const next = [...cur.ingredients];
       next[index] = mergeParsedIngredient(next[index], rows[0]);
@@ -206,6 +247,10 @@ export function EditRecipeForm({ recipeId, initial, back }: EditRecipeFormProps)
   }
 
   function save() {
+    if (Object.values(qtyDrafts).some((raw) => readAmount(raw) == null)) {
+      setStatus("Check the amounts. Use a number or a fraction like 1 1/2.");
+      return;
+    }
     setStatus(null);
     const payload: RecipePatch = {
       name: form.name,
@@ -436,30 +481,31 @@ export function EditRecipeForm({ recipeId, initial, back }: EditRecipeFormProps)
                 placeholder="ingredient"
                 className={cn(inputClass, "col-span-2 sm:col-span-1")}
               />
+              <div>
+                <input
+                  type="text"
+                  aria-label={"Amount " + (i + 1)}
+                  aria-invalid={qtyDrafts[i] !== undefined && readAmount(qtyDrafts[i]) === null}
+                  value={qtyDrafts[i] ?? (ing.qty ? quantity(ing.qty) : "")}
+                  onChange={(e) => setQtyDrafts({ ...qtyDrafts, [i]: e.target.value })}
+                  onBlur={(e) => {
+                    if (qtyDrafts[i] !== undefined) commitQtyDraft(i, e.target.value);
+                  }}
+                  className={inputClass}
+                />
+                {qtyDrafts[i] !== undefined && readAmount(qtyDrafts[i]) === null && (
+                  <p className="text-xs">Use 1 or 1/2</p>
+                )}
+              </div>
+              {i === 0 && (
+                <datalist id="recipe-units">
+                  {RECIPE_UNIT_OPTIONS.map((unit) => (
+                    <option key={unit} value={unit} />
+                  ))}
+                </datalist>
+              )}
               <input
-                type="number"
-                step="any"
-                aria-label={"Amount " + (i + 1)}
-                min={0}
-                value={ing.qty || ""}
-                onChange={(e) =>
-                  patch(
-                    "ingredients",
-                    form.ingredients.map((x, j) =>
-                      j === i
-                        ? {
-                            ...x,
-                            qty: Number(e.target.value) || 0,
-                            amount_kind: e.target.valueAsNumber ? "exact" : "unknown",
-                            qty_max: undefined,
-                          }
-                        : x,
-                    ),
-                  )
-                }
-                className={inputClass}
-              />
-              <input
+                list="recipe-units"
                 aria-label={"Unit " + (i + 1)}
                 value={ing.unit}
                 onChange={(e) =>
@@ -498,12 +544,19 @@ export function EditRecipeForm({ recipeId, initial, back }: EditRecipeFormProps)
               </select>
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  setQtyDrafts(
+                    Object.fromEntries(
+                      Object.entries(qtyDrafts)
+                        .filter(([key]) => Number(key) !== i)
+                        .map(([key, value]) => [Number(key) > i ? Number(key) - 1 : Number(key), value]),
+                    ),
+                  );
                   patch(
                     "ingredients",
                     form.ingredients.filter((_, j) => j !== i),
-                  )
-                }
+                  );
+                }}
                 className="text-ink-3 hover:text-danger grid place-items-center min-h-11 rounded"
                 aria-label={"Remove ingredient " + (i + 1)}
               >
@@ -558,19 +611,32 @@ export function EditRecipeForm({ recipeId, initial, back }: EditRecipeFormProps)
             </button>
             <button
               type="button"
-              onClick={() => patch("steps", [...form.steps, { text: "" }])}
+              onClick={() => patch("steps", [...form.steps, newEditableStep()])}
               className="text-ink-3 hover:text-ink text-[12px] flex items-center gap-1"
             >
               <Plus size={12} /> add step
             </button>
           </div>
         </div>
-        <ol className="flex flex-col gap-2">
+        <ol className="flex flex-col gap-3">
           {form.steps.map((step, i) => (
-            <li key={i} className="flex flex-wrap gap-2 items-start">
+            <li
+              key={step.id ?? ("clientKey" in step ? String(step.clientKey) : i)}
+              className="flex flex-wrap gap-2 items-start"
+            >
               <Mono className="text-ink-3 text-[14px] mt-2 w-7 shrink-0">
                 {String(i + 1).padStart(2, "0")}
               </Mono>
+              {step.id && (
+                <StepPhotoControl
+                  recipeId={recipeId}
+                  revision={initial.revision}
+                  stepId={step.id}
+                  number={i + 1}
+                  photoUrl={step.photo_url}
+                  disabled={pending}
+                />
+              )}
               <textarea
                 aria-label={"Step " + (i + 1)}
                 value={step.text}
@@ -859,7 +925,7 @@ function PhotoEditor({
         <div className="w-32 h-32 shrink-0 rounded-card overflow-hidden border border-ink-l bg-paper-2 flex items-center justify-center">
           {currentUrl ? (
             // Plain <img> rather than next/image so non-allowlisted hosts
-            // (Pexels, Brave thumbnails, user uploads) just work.
+            // (Pexels, Wikimedia Commons, user uploads) just work.
             // eslint-disable-next-line @next/next/no-img-element
             <img src={currentUrl} alt="recipe photo" className="w-full h-full object-cover" />
           ) : (

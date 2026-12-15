@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { captureSchema, webUrl } from "./capture-schema";
+import { captureSchema, sourcePhoto, webUrl } from "./capture-schema";
 import { flowSchema } from "./flow-schema";
 import { identify, resolveFlow } from "./flow";
 import type { Recipe } from "@/lib/types/database";
@@ -9,6 +9,10 @@ const id = z.string().uuid();
 export const archiveHeader = z.object({ format: z.literal("hestia"), version: z.literal(1), archive: id });
 export const archiveRecord = captureSchema.omit({ family_modifications: true }).extend({
   kind: z.literal("recipe"),
+  step_photos: z
+    .array(z.object({ step: z.string().min(1).max(90), photo: sourcePhoto }))
+    .max(150)
+    .optional(),
   source: id,
   revision: id,
   source_url: z.union([z.literal(""), webUrl]),
@@ -27,7 +31,13 @@ export const archiveRecord = captureSchema.omit({ family_modifications: true }).
 export type ArchiveRecord = z.infer<typeof archiveRecord>;
 export function packRecipe(
   recipe: Recipe,
-  options: { scan?: string; photo?: string | null; notes?: boolean; saved: boolean },
+  options: {
+    stepPhotos?: { step: string; photo: string }[];
+    scan?: string;
+    photo?: string | null;
+    notes?: boolean;
+    saved: boolean;
+  },
 ): ArchiveRecord {
   const { name, source_url, source_text, kcal, carbs, fat, protein, time_min, prep_min, cook_min, servings } =
     recipe;
@@ -43,6 +53,7 @@ export function packRecipe(
     source_image_url: recipe.source_image_url ?? null,
     image_url: recipe.photo_url?.startsWith("/api/recipes/photos/") ? null : recipe.photo_url,
     dish: options.photo ?? null,
+    ...(options.stepPhotos?.length ? { step_photos: options.stepPhotos } : {}),
     notes: options.notes ? recipe.recipe_notes : null,
     saved: options.saved,
     flow: recipe.flow_json ?? null,
@@ -73,6 +84,12 @@ export function checkedRecord(input: unknown): ArchiveRecord {
   for (const group of [ingredients, steps]) {
     if (new Set(group.map((line) => line.id)).size !== group.length)
       throw new Error("Duplicate IDs in " + data.name);
+  }
+  const stepIds = new Set(steps.map((s) => s.id));
+  const attached = new Set<string>();
+  for (const p of data.step_photos ?? []) {
+    if (!stepIds.has(p.step) || attached.has(p.step)) throw new Error("Check step photos in " + data.name);
+    attached.add(p.step);
   }
   if (data.flow?.reviewed && !resolveFlow(data.flow, ingredients, steps).ready) data.flow.reviewed = false;
   if (new TextEncoder().encode(JSON.stringify(data)).length > ARCHIVE_LIMIT)
@@ -132,6 +149,7 @@ export async function inspectArchive(
     if (record.original_photo) scans++;
     if (record.dish) photos++;
     else if (record.image_url) links++;
+    photos += record.step_photos?.length ?? 0;
     if (restore) await restore(archive, record, seen.size);
   }
   try {

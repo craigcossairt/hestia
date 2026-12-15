@@ -73,7 +73,7 @@ export async function GET(req: NextRequest) {
     query.get("owner") !== user.id
   )
     return json({ error: "Check the signed-in account and try again." }, 409);
-  const [row, scan, saved] = await Promise.all([
+  const [row, scan, saved, stepPhotos] = await Promise.all([
     supabase.from("recipes").select("*").eq("id", id).eq("revision", query.get("revision")).maybeSingle(),
     supabase
       .from("recipe_originals")
@@ -87,14 +87,28 @@ export async function GET(req: NextRequest) {
       .eq("user_id", user.id)
       .eq("recipe_id", id)
       .maybeSingle(),
+    supabase
+      .from("recipe_dishes")
+      .select("step_id,dish")
+      .eq("recipe_id", id)
+      .eq("user_id", user.id)
+      .neq("step_id", ""),
   ]);
-  if (!row.data || row.error || scan.error || saved.error || (!row.data.owner_id && !saved.data))
+  if (
+    !row.data ||
+    row.error ||
+    scan.error ||
+    stepPhotos.error ||
+    saved.error ||
+    (!row.data.owner_id && !saved.data)
+  )
     return json({ error: "Library changed. Refresh and try again." }, 409);
   const recipe = row.data as Recipe;
   try {
     const dish = await photo(recipe.photo_url, query.get("linked") === "1", viewer);
     const record = packRecipe(recipe, {
       photo: dish,
+      stepPhotos: (stepPhotos.data ?? []).map((p) => ({ step: p.step_id, photo: p.dish })),
       scan: scan.data?.photo_data,
       notes: query.get("notes") === "1",
       saved: !!saved.data,

@@ -8,6 +8,8 @@ import { Dialog, H, Body, Btn, Label, Mono } from "@/components/ds";
 import { checkLabel } from "@/lib/recipes/diners";
 import { chooseMeals, selectedSlots, toggleChoice } from "@/lib/plans/selection";
 import { PlanWeekSchema, type PlanWeekResult } from "@/lib/ai/prompts/plan-week";
+import { cloneStreamedMeals, reviewableMeals } from "@/lib/plan/week-plan-result";
+import { FIRST_MEAL_STALL_SECONDS, STALLED_WEEK_STREAM_MESSAGE } from "@/lib/plan/week-stream-watch";
 import { cn } from "@/lib/utils";
 
 interface StreamingPreviewModalProps {
@@ -60,21 +62,36 @@ function StreamingPreviewSession({
   // would stack a second concurrent save against the same rows.
   const saveCtrlRef = useRef<AbortController | null>(null);
 
+  const completed = useRef<unknown[]>([]);
+  const [recovered, setRecovered] = useState(false);
+  const requested = selectedSlots({
+    dinners_only: dinnersOnly,
+    include_snack: includeSnack,
+    include_dessert: includeDessert,
+    include_beverage: includeBeverage,
+  });
+
+  function interrupted(message: string) {
+    const meals = reviewableMeals(completed.current, requested);
+    if (!meals.length) {
+      setError(message);
+      setPhase("error");
+      return;
+    }
+    setPreview({ meals });
+    setChosen(new Set());
+    setRecovered(true);
+    setPhase("review");
+  }
+
   const { object, submit, stop } = useObject({
     api: "/api/ai/plan-week/preview",
     schema: PlanWeekSchema,
     onFinish({ object: finished, error: streamError }) {
       if (streamError || !finished) {
-        setError(streamError?.message ?? "Generator returned an incomplete plan.");
-        setPhase("error");
+        interrupted("The generator returned an incomplete plan. Try a smaller set of meals.");
         return;
       }
-      const requested = selectedSlots({
-        dinners_only: dinnersOnly,
-        include_snack: includeSnack,
-        include_dessert: includeDessert,
-        include_beverage: includeBeverage,
-      });
       const options = chooseMeals(
         finished.meals,
         new Set(finished.meals.flatMap((m, i) => (requested.includes(m.slot) ? [i] : []))),
@@ -89,10 +106,18 @@ function StreamingPreviewSession({
       setPhase("review");
     },
     onError(err) {
-      setError(err.message ?? "Stream failed");
-      setPhase("error");
+      interrupted(err.message || "Couldn’t finish generating meals.");
     },
   });
+
+  // The final item may end mid-sentence even when a partial JSON parser can
+  // close its braces. A subsequent item proves the previous one finished.
+  useEffect(() => {
+    const meals = object?.meals;
+    if (Array.isArray(meals) && meals.length > completed.current.length + 1) {
+      completed.current = cloneStreamedMeals(meals.slice(0, -1));
+    }
+  }, [object?.meals, object?.meals?.length]);
 
   const [elapsed, setElapsed] = useState(0);
 
@@ -132,7 +157,7 @@ function StreamingPreviewSession({
     return () => clearInterval(id);
   }, [open, phase]);
 
-  // Save only the SDK's validated final object, never an intermediate stream.
+  // Save only the meals confirmed in review. Validate the complete selection again.
   async function saveDraft(draft: unknown) {
     if (savedRef.current) return;
     const parsed = PlanWeekSchema.safeParse(draft);
@@ -211,9 +236,10 @@ function StreamingPreviewSession({
   // second; previously each one rebuilt this structure from scratch,
   // which compounded with useObject's per-chunk re-renders during a
   // 21-meal stream to noticeably pin the main thread).
+  const suggestions = object?.meals;
   const { mealsByDate, orderedDates, total, named } = useMemo(() => {
     const byDate = new Map<string, Array<{ slot: string; name: string | null; isLeftover: boolean }>>();
-    const meals = object?.meals ?? [];
+    const meals = Array.isArray(suggestions) ? suggestions : [];
     for (const m of meals) {
       if (!m?.date || !m?.slot) continue;
       const arr = byDate.get(m.date) ?? [];
@@ -234,7 +260,7 @@ function StreamingPreviewSession({
       total: meals.length,
       named: namedCount,
     };
-  }, [object?.meals]);
+  }, [suggestions]);
 
   // Rotating progress hint while we wait for the stream's first tokens.
   // Once meals start arriving, the meal list itself is the progress.
@@ -250,6 +276,15 @@ function StreamingPreviewSession({
             : "This is taking longer than usual. Hestia is still working.";
 
   const stalled = phase === "streaming" && elapsed > 90 && total === 0;
+  useEffect(() => {
+    if (phase !== "streaming" || total || elapsed < FIRST_MEAL_STALL_SECONDS) return;
+    const id = window.setTimeout(() => {
+      stop();
+      setError(STALLED_WEEK_STREAM_MESSAGE);
+      setPhase("error");
+    }, 0);
+    return () => window.clearTimeout(id);
+  }, [phase, elapsed, total, stop]);
 
   if (phase === "review" && preview) {
     const approved = chooseMeals(preview.meals, chosen);
@@ -265,6 +300,11 @@ function StreamingPreviewSession({
             </button>
           </div>
           <p className="text-sm text-ink-2">
+            {recovered && (
+              <strong className="block">
+                Generation stopped early. Choose from the complete meals below. Nothing has been saved.
+              </strong>
+            )}
             {regenerate ? "Only selected meals can replace your plans." : "Only open slots will be filled."}{" "}
             {checkLabel}
           </p>
