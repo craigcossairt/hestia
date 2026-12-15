@@ -5,7 +5,10 @@ import { Wand2 } from "lucide-react";
 import { Btn, Body, Mono } from "@/components/ds";
 import { rescaleUpcomingPlan } from "@/app/actions/rescale-household-plan";
 import { parseHouseholdChange } from "@/lib/plans/household-rescale";
-import { RefinePlanModal } from "./refine-plan-modal";
+import dynamic from "next/dynamic";
+import { DialogLoading } from "@/components/ds/dialog-loading";
+
+const RefinePlanModal = dynamic(() => import("./refine-plan-modal").then(m => m.RefinePlanModal), { loading: DialogLoading });
 
 interface RefinePlanFormProps {
   weekStart?: string;
@@ -90,7 +93,7 @@ export function RefinePlanForm({
 
   return (
     <>
-      <div className="rounded-card border border-ink-l bg-card p-4 flex flex-col gap-3 max-w-2xl">
+      <div className="min-w-0 rounded-card border border-ink-l bg-card p-4 flex flex-col gap-3 max-w-2xl">
         <div className="flex items-baseline justify-between gap-2 flex-wrap">
           <Mono className="text-ink-3 text-[10.5px] uppercase tracking-[1.4px]">
             Refine
@@ -101,7 +104,7 @@ export function RefinePlanForm({
             </Body>
           ) : null}
         </div>
-        <div className="flex gap-2 items-stretch">
+        <div className="flex gap-2 flex-wrap items-stretch">
           <input
             value={text}
             onChange={(e) => setText(e.target.value)}
@@ -113,7 +116,7 @@ export function RefinePlanForm({
             }}
             disabled={!hasEntries}
             placeholder="Tell Hestia how to adjust this plan…"
-            className="flex-1 px-3 py-2 rounded-thumb border border-ink-l bg-card text-ink font-sans text-[14px] outline-none focus:border-accent disabled:opacity-50"
+            aria-label="Adjust this plan" className="min-w-0 flex-[1_1_9rem] px-3 py-2 rounded-thumb border border-ink-l bg-card text-ink font-sans text-[14px] outline-none focus:border-accent disabled:opacity-50"
           />
           <Btn
             variant="primary"
@@ -148,13 +151,13 @@ export function RefinePlanForm({
         ) : null}
       </div>
 
-      <RefinePlanModal
+      {open && <RefinePlanModal
         open={open}
         onClose={() => setOpen(false)}
         weekStart={weekStart}
         userRequest={submitted}
         entryLabels={entryLabels}
-      />
+      />}
     </>
   );
 }

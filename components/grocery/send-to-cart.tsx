@@ -1,139 +1,234 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
-import { ShoppingCart, ExternalLink, Check } from "lucide-react";
+import { useState, useEffect, useTransition } from "react";
+import { ShoppingCart, ExternalLink } from "lucide-react";
 import { useGroceryPrices } from "./price-provider";
-import { Btn, Body } from "@/components/ds";
 import { sendToKrogerCart } from "@/app/(app)/shop/actions";
-import {
-  bannerCartUrl,
-  bannerDisplayHost,
-} from "@/lib/kroger/banners";
+import { bannerCartUrl, bannerDisplayHost } from "@/lib/kroger/banners";
+import { amount } from "@/lib/recipes/amount";
+import { reviewCart, subtotal, type Line, type Selection } from "@/lib/kroger/package-size";
 
-interface CartLineInput {
-  name: string;
-  qty: number;
-  unit: string;
-}
-
-interface SendToCartProps {
-  // Items currently on the shopping list, with their merged qty + unit
-  // so the server action can size cart quantities correctly ("2 cups
-  // flour" → 1 small bag; "20 cups flour" → multiple bags).
-  lines: CartLineInput[];
-  // Whether the viewer has already connected their Kroger account.
-  // Drives the button label (Connect vs Send).
+type Props = {
+  lines: Line[];
+  from: string;
+  store: string;
   isConnected: boolean;
-  // Banner code from the user's preferred location ("SMITHS",
-  // "KROGER", "FRYS", etc.). Drives the cart deep-link host so a
-  // Smith's shopper opens smithsfoodanddrug.com/cart instead of
-  // kroger.com/cart (which routes to a default Texas store).
   chain: string | null;
   oauthStatus?: string;
   oauthReason?: string;
-}
-
-// /shop button that pushes the list to the user's Kroger cart. First
-// click for an unconnected user redirects through the OAuth flow;
-// after coming back successfully, the Phase 1 connection-state prop
-// flips to true and the second click actually sends.
-export function SendToCart({ lines, isConnected, chain, oauthStatus, oauthReason }: SendToCartProps) {
-  const { loading: pricing } = useGroceryPrices();
-  const cartHref = bannerCartUrl(chain);
-  const cartHost = bannerDisplayHost(chain);
-  const [pending, start] = useTransition();
-  const [status, setStatus] = useState<
-    | { kind: "idle" }
-    | { kind: "ok"; added: number; total: number }
-    | { kind: "error"; message: string }
-  >(() => oauthStatus === "connected" ? { kind: "ok", added: 0, total: 0 }
-    : oauthStatus === "error" ? { kind: "error", message: oauthReason === "access_denied" ? "You declined the Kroger connection." : "Kroger sign-in failed. Please reconnect." }
-    : { kind: "idle" });
-
-  // The server initializes the callback banner; strip its URL markers after
-  // hydration without a timer that could clear a later send error.
+};
+const money = (cents: number) =>
+  (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
+export function SendToCart({ lines, isConnected, chain, from, store, oauthStatus, oauthReason }: Props) {
+  const { loading, matches } = useGroceryPrices();
+  const [message, setMessage] = useState(
+    oauthStatus === "error"
+      ? oauthReason === "access_denied"
+        ? "Kroger connection declined."
+        : "Connect to Kroger again to continue."
+      : oauthStatus === "connected"
+        ? "Connected. Review your products before sending."
+        : "",
+  );
+  const [open, setOpen] = useState(false);
+  const [reconnect, setReconnect] = useState(!isConnected);
+  const [sent, setSent] = useState(false);
+  const [busy, start] = useTransition();
   useEffect(() => {
-    if (typeof window === "undefined") return;
     const url = new URL(window.location.href);
-    const flag = url.searchParams.get("kroger");
-    if (!flag) return;
+    if (!url.searchParams.has("kroger")) return;
     url.searchParams.delete("kroger");
     url.searchParams.delete("reason");
-    const cleaned = url.pathname + (url.search ? url.search : "");
-    window.history.replaceState({}, "", cleaned);
+    window.history.replaceState(null, "", url.pathname + url.search);
   }, []);
-
-  function send() {
-    if (!isConnected) {
-      // Kick off the OAuth dance. Server sets cookies + redirects to
-      // Kroger; callback returns the user to /shop with ?kroger=connected.
-      // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- OAuth requires a document navigation through this API redirect to Kroger.
-      window.location.href = `/api/kroger/oauth/start?return=${encodeURIComponent("/shop")}`;
-      return;
-    }
-    setStatus({ kind: "idle" });
+  function connect() {
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- Kroger sign-in uses a full-page redirect.
+    window.location.href =
+      "/api/kroger/oauth/start?return=" +
+      encodeURIComponent(window.location.pathname + window.location.search);
+  }
+  function send(selected: Selection[]) {
+    setMessage("");
     start(async () => {
-      const r = await sendToKrogerCart(lines);
-      if ("ok" in r && r.ok) {
-        setStatus({ kind: "ok", added: r.added, total: r.total });
-        return;
+      try {
+        const r = await sendToKrogerCart(selected, from, store);
+        if ("ok" in r) {
+          setOpen(false);
+          setSent(true);
+          setMessage(
+            "Sent " +
+              r.total +
+              (r.total === 1 ? " product." : " products.") +
+              " Confirm availability and final prices in your cart.",
+          );
+        } else if ("needsAuth" in r && r.needsAuth) {
+          setReconnect(true);
+          setMessage("Please reconnect before sending.");
+        } else setMessage(r.error || "Couldn’t send the cart.");
+      } catch {
+        setMessage("Cart status unknown. Check the store’s cart before you try again.");
       }
-      if ("needsAuth" in r && r.needsAuth) {
-        // Token expired between page load and click — restart auth.
-        // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- OAuth requires a document navigation through this API redirect to Kroger.
-        window.location.href = `/api/kroger/oauth/start?return=${encodeURIComponent("/shop")}`;
-        return;
-      }
-      setStatus({
-        kind: "error",
-        message: ("error" in r && r.error) || "Send failed.",
-      });
     });
   }
-
+  const rows = reviewCart(lines, matches);
   return (
-    <div className="flex items-center gap-3 flex-wrap">
-      <Btn
-        variant={isConnected ? "primary" : "outline"}
-        size="sm"
-        onClick={send}
-        disabled={pending || pricing || lines.length === 0}
-      >
-        <span className="inline-flex items-center gap-1.5">
-          <ShoppingCart size={14} />
-          {pricing ? "Finding products..." : pending
-            ? "Sending…"
-            : isConnected
-              ? "Send to Kroger Cart"
-              : "Connect Kroger to send"}
-        </span>
-      </Btn>
-      {isConnected ? (
-        <a
-          href={cartHref}
-          target="_blank"
-          rel="noreferrer noopener"
-          className="text-ink-3 hover:text-ink text-[12px] inline-flex items-center gap-1"
+    <div className="cart-preview text-sm min-w-0 grid grid-cols-1 gap-2 [overflow-wrap:anywhere]">
+      <div className="flex items-center flex-wrap gap-3">
+        <button
+          className="kitchen-action"
+          aria-expanded={open}
+          disabled={busy || loading}
+          onClick={() => setOpen(!open)}
         >
-          Open cart on {cartHost} <ExternalLink size={11} />
-        </a>
-      ) : null}
-      {status.kind === "ok" && status.total === 0 ? (
-        <Body size="xs" className="text-success inline-flex items-center gap-1">
-          <Check size={12} /> Connected. Click again to send your list.
-        </Body>
-      ) : null}
-      {status.kind === "ok" && status.total > 0 ? (
-        <Body size="xs" className="text-success inline-flex items-center gap-1">
-          <Check size={12} /> Added {status.added} of {status.total} items to your
-          cart.
-        </Body>
-      ) : null}
-      {status.kind === "error" ? (
-        <Body size="xs" className="text-danger">
-          {status.message}
-        </Body>
-      ) : null}
+          <ShoppingCart size={17} />
+          {loading
+            ? "Finding products…"
+            : open
+              ? "Close preview"
+              : sent
+                ? "Review again"
+                : "Review Kroger cart"}
+        </button>
+        {isConnected && (
+          <a
+            href={bannerCartUrl(chain)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 min-h-11 underline"
+          >
+            Open {bannerDisplayHost(chain)} cart <ExternalLink size={14} />
+          </a>
+        )}
+      </div>
+      {open && (
+        <Preview
+          key={JSON.stringify(rows)}
+          rows={rows}
+          reconnect={reconnect}
+          busy={busy}
+          connect={connect}
+          send={send}
+        />
+      )}
+      <p role="status">{message}</p>
     </div>
+  );
+}
+
+function Preview({
+  rows,
+  busy,
+  reconnect,
+  send,
+  connect,
+}: {
+  rows: ReturnType<typeof reviewCart>;
+  busy: boolean;
+  reconnect: boolean;
+  send: (choices: Selection[]) => void;
+  connect: () => void;
+}) {
+  const [include, setInclude] = useState(false);
+  const [edits, setEdits] = useState<Record<string, { take: boolean; count: string }>>({});
+  const visible = rows.filter((row) => include || !row.line.checked);
+  const items = visible.map((row) => ({
+    ...row,
+    ...(edits[row.line.key] ?? {
+      take: !!row.choice && row.packs != null && row.price != null,
+      count: String(row.packs ?? 1),
+    }),
+  }));
+  const selected = items.flatMap((r) =>
+    r.choice && r.take ? [{ ...r.choice, quantity: Number(r.count) }] : [],
+  );
+  const invalid = selected.some((r) => !Number.isInteger(r.quantity) || r.quantity < 1 || r.quantity > 99);
+  const total = subtotal(selected);
+  return (
+    <fieldset disabled={busy} className="grid grid-cols-1 min-w-0 gap-3 border-y border-ink-l py-4">
+      <p>Check each match, size and package count. Select an uncertain match only after reviewing it.</p>
+      {rows.some((row) => row.line.checked) && (
+        <label className="flex gap-2 items-center min-h-11">
+          <input
+            type="checkbox"
+            className="size-5 shrink-0"
+            checked={include}
+            onChange={(e) => setInclude(e.target.checked)}
+          />
+          Include checked items
+        </label>
+      )}
+      {items.length === 0 && <p>No remaining items.</p>}
+      {items.map(({ line, packs, choice, price, take, count }) => (
+        <div key={line.key} className="cart-line flex gap-2 items-center pb-3 border-b border-ink-l">
+          <label className="flex gap-2 items-center flex-1 min-w-0 break-words min-h-11">
+            <input
+              type="checkbox"
+              className="size-5 shrink-0"
+              checked={take}
+              disabled={!choice}
+              onChange={(e) => setEdits({ ...edits, [line.key]: { take: e.target.checked, count } })}
+            />
+            <span>
+              <strong>
+                {amount(line)} {line.name} {line.checked ? "· Checked" : ""}
+              </strong>
+              <span className="block">
+                {choice
+                  ? choice.description +
+                    " · " +
+                    (choice.size ?? "Size unknown") +
+                    " · " +
+                    (price == null ? "Unpriced" : money(price) + " each")
+                  : "No confirmed match · Shop separately"}
+              </span>
+              {choice && (packs == null || price == null) && (
+                <span className="text-accent">
+                  Confirm {packs == null ? "package count" : "price"} manually
+                </span>
+              )}
+            </span>
+          </label>
+          {choice && (
+            <label className="w-20 max-w-full shrink-0">
+              Packs
+              <input
+                aria-label={line.name + " packages"}
+                type="number"
+                className="kitchen-field w-full"
+                min={1}
+                max={99}
+                value={count}
+                onChange={(e) => setEdits({ ...edits, [line.key]: { take, count: e.target.value } })}
+              />
+            </label>
+          )}
+        </div>
+      ))}
+      <p role="status">
+        {invalid
+          ? "Enter 1–99 whole packages per item."
+          : total.packages +
+            " packages · " +
+            money(total.cents) +
+            " estimated" +
+            (total.missing ? " + " + total.missing + " unpriced" : "") +
+            " · " +
+            (items.length - selected.length) +
+            " items omitted"}
+      </p>
+      {reconnect ? (
+        <button className="kitchen-action" onClick={connect}>
+          Connect Kroger to send
+        </button>
+      ) : (
+        <button
+          className="kitchen-action kitchen-primary"
+          disabled={!selected.length || invalid}
+          onClick={() => send(selected)}
+        >
+          {busy ? "Confirming products…" : "Send " + total.packages + " packages to cart"}
+        </button>
+      )}
+    </fieldset>
   );
 }

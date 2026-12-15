@@ -1,511 +1,484 @@
 "use client";
-
-import { useRef, useState, useTransition } from "react";
+import { mark, consume, note, painted } from "@/lib/diagnostics";
+import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { Dialog, H, Body, Btn, Label, Mono, Chip } from "@/components/ds";
-import { saveGeneratedRecipe } from "@/app/(app)/recipes/actions";
+import { Camera, Clipboard, Link2, Pencil, Sparkles, Trash2, X } from "lucide-react";
+import { Dialog } from "@/components/ds";
+import {
+  blank,
+  captureIssues,
+  originalText,
+  parseMethod,
+  pastedRecipe,
+  type Capture,
+} from "@/lib/recipes/capture";
+import { preparePhoto } from "@/lib/recipes/photo";
 import { parseIngredientPaste } from "@/lib/recipes/parse-ingredient-line";
-import { parseStepTimer } from "@/lib/recipes/parse-step-timer";
-import { cn } from "@/lib/utils";
-import type { GeneratedRecipe } from "@/lib/ai/prompts/recipe";
+import { writeCapture, readDraft, removeDraft, type DraftTitle } from "@/app/(app)/recipes/capture-actions";
+import { CaptureReview } from "./capture-review";
 
-type Mode = "ai" | "url" | "photo" | "manual";
-
-const MODE_LABELS: Record<Mode, string> = {
-  ai: "Ask Hestia",
-  url: "Paste URL",
-  photo: "Photo",
-  manual: "Write it",
-};
-
-interface AddRecipeModalProps {
+const modes = [
+  ["url", "Link", Link2],
+  ["paste", "Paste", Clipboard],
+  ["photo", "Photo", Camera],
+  ["manual", "Type", Pencil],
+  ["ai", "Suggest", Sparkles],
+] as const;
+type Mode = (typeof modes)[number][0] | "drafts" | "review";
+const field = "kitchen-field w-full mt-1";
+export function AddRecipeModal({
+  open,
+  onClose,
+  drafts,
+  inbox,
+}: {
   open: boolean;
   onClose: () => void;
-}
-
-export function AddRecipeModal({ open, onClose }: AddRecipeModalProps) {
-  const [mode, setMode] = useState<Mode>("ai");
-  return (
-    <Dialog open={open} onClose={onClose} size="lg">
-      <div className="p-6 flex flex-col gap-5">
-        <div className="flex items-center justify-between">
-          <Label>add a recipe</Label>
-          <button onClick={onClose} className="text-ink-3 hover:text-ink text-[13px]">
-            Close
-          </button>
-        </div>
-        <H size="md" as="h2">
-          Where should the recipe come from?
-        </H>
-
-        <div className="grid grid-cols-4 gap-1 p-1 bg-paper-2 rounded-thumb">
-          {(["ai", "url", "photo", "manual"] as Mode[]).map((m) => (
-            <button
-              key={m}
-              type="button"
-              onClick={() => setMode(m)}
-              className={cn(
-                "px-3 py-2 rounded-thumb font-sans text-[12.5px] transition-colors",
-                mode === m ? "bg-card text-ink shadow-[var(--shadow-1)]" : "text-ink-3",
-              )}
-            >
-              {MODE_LABELS[m]}
-            </button>
-          ))}
-        </div>
-
-        {mode === "ai" && <AiMode onClose={onClose} />}
-        {mode === "url" && <UrlMode onClose={onClose} />}
-        {mode === "photo" && <PhotoMode onClose={onClose} />}
-        {mode === "manual" && <ManualMode onClose={onClose} />}
-      </div>
-    </Dialog>
-  );
-}
-
-function AiMode({ onClose }: { onClose: () => void }) {
+  drafts: DraftTitle[];
+  inbox: boolean;
+}) {
   const router = useRouter();
-  const [prompt, setPrompt] = useState("");
-  const [recipe, setRecipe] = useState<GeneratedRecipe | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [generating, setGenerating] = useState(false);
+  const [mode, setMode] = useState<Mode>(inbox ? "drafts" : "url");
+  const [id, setId] = useState(() => crypto.randomUUID() as string);
+  const [data, setData] = useState<Capture>(() => blank("url"));
+  const [choices, setChoices] = useState<Capture[]>([]);
+  const [fallback, setFallback] = useState(false);
   const [pending, start] = useTransition();
-
-  async function generate() {
-    setError(null);
-    setGenerating(true);
-    setRecipe(null);
-    try {
-      const res = await fetch("/api/ai/recipe-generate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Failed");
-      setRecipe(json);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setGenerating(false);
-    }
+  const [message, setMessage] = useState("");
+  const [confirm, setConfirm] = useState(false);
+  const [lines, setLines] = useState("");
+  const [method, setMethod] = useState("");
+  const [dirty, setDirty] = useState(false);
+  function change(patch: Partial<Capture>) {
+    setDirty(true);
+    setConfirm(false);
+    setMessage("");
+    setData((d) => ({ ...d, ...patch }));
   }
-
-  function save() {
-    if (!recipe) return;
-    start(async () => {
-      const result = await saveGeneratedRecipe(recipe);
-      if ("error" in result) setError(result.error!);
-      else {
-        onClose();
-        router.push(`/recipes/${result.id}`);
-      }
-    });
-  }
-
-  return (
-    <div className="flex flex-col gap-4">
-      <textarea
-        value={prompt}
-        onChange={(e) => setPrompt(e.target.value)}
-        placeholder='Try: "high-protein chicken dinner under 30 min, mediterranean"'
-        rows={3}
-        className="px-4 py-3 rounded-thumb border border-ink-l bg-card text-ink font-sans text-[14px] outline-none focus:border-accent resize-none"
-      />
-      <div className="flex gap-2">
-        <Btn variant="primary" onClick={generate} disabled={generating || prompt.length < 5}>
-          {generating ? "Thinking…" : "Generate"}
-        </Btn>
-        {recipe ? (
-          <Btn variant="outline" onClick={save} disabled={pending}>
-            {pending ? "Saving…" : "Save to library"}
-          </Btn>
-        ) : null}
-      </div>
-      {error ? <Body size="sm" className="text-danger">{error}</Body> : null}
-      {recipe ? <RecipePreview recipe={recipe} /> : null}
-    </div>
-  );
-}
-
-function UrlMode({ onClose }: { onClose: () => void }) {
-  const router = useRouter();
-  const [url, setUrl] = useState("");
-  const [recipe, setRecipe] = useState<GeneratedRecipe | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [fetching, setFetching] = useState(false);
-  const [pending, start] = useTransition();
-
-  async function parse() {
-    setError(null);
-    setFetching(true);
-    setRecipe(null);
-    try {
-      const res = await fetch("/api/ai/recipe-parse", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Failed");
-      setRecipe(json);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setFetching(false);
-    }
-  }
-
-  function save() {
-    if (!recipe) return;
-    start(async () => {
-      const result = await saveGeneratedRecipe({ ...recipe, source_url: url });
-      if ("error" in result) setError(result.error!);
-      else {
-        onClose();
-        router.push(`/recipes/${result.id}`);
-      }
-    });
-  }
-
-  return (
-    <div className="flex flex-col gap-4">
-      <div className="flex gap-2">
-        <input
-          type="url"
-          value={url}
-          onChange={(e) => setUrl(e.target.value)}
-          placeholder="https://example.com/great-recipe"
-          className="flex-1 px-4 py-3 rounded-thumb border border-ink-l bg-card text-ink font-sans text-[14px] outline-none focus:border-accent"
-        />
-        <Btn variant="primary" onClick={parse} disabled={fetching || !/^https?:\/\//.test(url)}>
-          {fetching ? "Parsing…" : "Fetch"}
-        </Btn>
-      </div>
-      {recipe ? (
-        <div className="flex gap-2">
-          <Btn variant="outline" onClick={save} disabled={pending}>
-            {pending ? "Saving…" : "Save to library"}
-          </Btn>
-        </div>
-      ) : null}
-      {error ? <Body size="sm" className="text-danger">{error}</Body> : null}
-      {recipe ? <RecipePreview recipe={recipe} /> : null}
-    </div>
-  );
-}
-
-// Recipe shape returned by /api/ai/recipe-photo — same as the bare
-// GeneratedRecipe but with an optional photo_url (resolved by the
-// server-side photo chain) so save() can persist it directly.
-type ParsedPhotoRecipe = GeneratedRecipe & {
-  source_url?: string | null;
-  source_image_url?: string | null;
-  photo_url?: string | null;
-};
-
-function PhotoMode({ onClose }: { onClose: () => void }) {
-  const router = useRouter();
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  const [recipe, setRecipe] = useState<ParsedPhotoRecipe | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [parsing, setParsing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [pending, start] = useTransition();
-
-  async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setError(null);
-    setParsing(true);
-    setRecipe(null);
-    try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const r = new FileReader();
-        r.onload = () => resolve(r.result as string);
-        r.onerror = reject;
-        r.readAsDataURL(file);
-      });
-      setPreviewUrl(dataUrl);
-      const res = await fetch("/api/ai/recipe-photo", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ image_data_url: dataUrl }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Failed");
-      setRecipe(json);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setParsing(false);
-    }
-  }
-
-  function save() {
-    if (!recipe) return;
-    start(async () => {
-      // Pass the resolved photo_url through so the recipe card has an
-      // image. The server-side photo chain (Pexels / Brave / AI gen)
-      // already populated it; saveGeneratedRecipe just persists what
-      // it gets.
-      const result = await saveGeneratedRecipe({
-        ...recipe,
-        photo_url: recipe.photo_url ?? null,
-        source_image_url: recipe.source_image_url ?? null,
-      });
-      if ("error" in result) setError(result.error!);
-      else {
-        onClose();
-        router.push(`/recipes/${result.id}`);
-      }
-    });
-  }
-
-  return (
-    <div className="flex flex-col gap-3">
-      <input
-        ref={inputRef}
-        type="file"
-        accept="image/*"
-        capture="environment"
-        onChange={onFile}
-        className="hidden"
-      />
-      <Body size="sm" dim>
-        Snap or upload a cookbook page, magazine clipping, or screenshot.
-        Hestia parses it with vision AI.
-      </Body>
-      <div className="flex gap-2">
-        <Btn variant="primary" onClick={() => inputRef.current?.click()} disabled={parsing}>
-          {parsing ? "Reading…" : previewUrl ? "Another photo" : "Upload photo"}
-        </Btn>
-        {recipe ? (
-          <Btn variant="outline" onClick={save} disabled={pending}>
-            {pending ? "Saving…" : "Save to library"}
-          </Btn>
-        ) : null}
-      </div>
-      {previewUrl ? (
-        <div className="rounded-card overflow-hidden border border-ink-l max-h-64">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={previewUrl}
-            alt="recipe source"
-            className="w-full max-h-64 object-cover object-top"
-          />
-        </div>
-      ) : null}
-      {error ? <Body size="sm" className="text-danger">{error}</Body> : null}
-      {recipe ? <RecipePreview recipe={recipe} /> : null}
-    </div>
-  );
-}
-
-const COMMON_TAGS = [
-  "breakfast",
-  "lunch",
-  "dinner",
-  "dessert",
-  "snack",
-  "beverage",
-  "high-protein",
-  "vegetarian",
-  "vegan",
-  "under-30min",
-  "one-pan",
-  "low-carb",
-  "gluten-free",
-];
-
-function ManualMode({ onClose }: { onClose: () => void }) {
-  const router = useRouter();
-  const [name, setName] = useState("");
-  const [ingredientsText, setIngredientsText] = useState("");
-  const [stepsText, setStepsText] = useState("");
-  const [tipsText, setTipsText] = useState("");
-  const [tags, setTags] = useState<string[]>([]);
-  const [servings, setServings] = useState("4");
-  const [prepMin, setPrepMin] = useState("");
-  const [cookMin, setCookMin] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [pending, start] = useTransition();
-
-  const totalMin =
-    (prepMin ? Number(prepMin) : 0) + (cookMin ? Number(cookMin) : 0);
-
-  function save() {
-    setError(null);
-    const ingredients = parseIngredientPaste(ingredientsText);
-    const steps = stepsText
-      .split(/\n/)
-      .map((l) => l.trim())
-      .filter(Boolean)
-      .map((text) => {
-        const timer_sec = parseStepTimer(text);
-        return timer_sec != null ? { text, timer_sec } : { text };
-      });
-    if (!name.trim() || ingredients.length < 2 || steps.length < 2) {
-      setError("Need a name, at least 2 ingredients, and 2 steps.");
+  function close() {
+    if (pending) return;
+    if (
+      (dirty || lines || method) &&
+      !window.confirm("Discard unsaved edits? Choose Cancel to keep editing or save a draft.")
+    )
       return;
-    }
-    const tips = tipsText
-      .split(/\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    const servingsNum = servings ? Number(servings) : 4;
-
+    onClose();
+  }
+  function run(job: () => Promise<void>) {
+    setMessage("");
+    setConfirm(false);
     start(async () => {
-      const result = await saveGeneratedRecipe({
-        name: name.trim(),
-        kcal: 0,
-        protein: 0,
-        carbs: 0,
-        fat: 0,
-        time_min: totalMin > 0 ? totalMin : 0,
-        prep_min: prepMin ? Number(prepMin) : 0,
-        cook_min: cookMin ? Number(cookMin) : 0,
-        servings: servingsNum > 0 ? servingsNum : 4,
-        tags,
-        tips,
-        ingredients,
-        steps,
-      });
-      if ("error" in result) setError(result.error!);
-      else {
-        onClose();
-        router.push(`/recipes/${result.id}`);
+      try {
+        await job();
+      } catch (e) {
+        consume("import");
+        note("import-error");
+        setMessage((e as Error).message || "Couldn’t complete that step. Your draft is still here.");
       }
     });
   }
-
+  function review(capture: Capture) {
+    const start = consume("import");
+    if (start !== undefined) {
+      if (capture.steps.some((s) => s.text.trim())) painted("read-import", start);
+      else note("import-missing");
+    }
+    setData(capture);
+    setMode("review");
+    setChoices([]);
+    setDirty(true);
+  }
+  async function from(route: string, body: unknown) {
+    mark("import");
+    const result = await fetch("/api/ai/" + route, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const json = await result.json();
+    if (!result.ok) throw new Error(json.error || "Couldn’t read this recipe. Try Paste.");
+    return json;
+  }
+  function link(useAI = false) {
+    run(async () => {
+      const result = await from("recipe-parse", { url: data.source_url.trim(), useAI });
+      const options = result.recipes as Capture[];
+      if (!options.length) {
+        consume("import");
+        note("import-missing");
+        setFallback(true);
+        setData({ ...data, source_text: result.excerpt });
+        setMessage(
+          "No structured recipe found. Paste the recipe, enter it by hand, or ask AI to read this page.",
+        );
+      } else if (options.length === 1)
+        review({ ...options[0], source_text: result.usedAI ? result.excerpt : options[0].source_text });
+      else setChoices(options);
+    });
+  }
+  function save(draft: boolean, ack = false) {
+    run(async () => {
+      const toWrite = {
+        ...data,
+        ingredients: [...data.ingredients, ...parseIngredientPaste(lines)],
+        steps: [...data.steps, ...parseMethod(method)],
+        tags: data.tags.map((t) => t.trim()).filter(Boolean),
+      };
+      if (!draft && !toWrite.source_text) toWrite.source_text = originalText(toWrite);
+      if (!draft) {
+        const { issues } = captureIssues(toWrite);
+        if (issues.length) {
+          setMessage(issues.join(" "));
+          return;
+        }
+      }
+      if (JSON.stringify(toWrite).length > 930000) {
+        setMessage("This draft is too large to send. Try a smaller photo or a shorter source excerpt.");
+        return;
+      }
+      const result = await writeCapture(id, toWrite, draft, ack);
+      if ("error" in result) {
+        setMessage(result.error);
+        setConfirm(!!result.warning);
+        return;
+      }
+      if (!draft) router.push("/recipes/" + id);
+      else router.refresh();
+      onClose();
+    });
+  }
+  function modeButton(key: Mode) {
+    setMessage("");
+    setConfirm(false);
+    setChoices([]);
+    setFallback(false);
+    setMode(key);
+    if (key !== "drafts" && key !== "review") setData((d) => ({ ...d, origin: key }));
+  }
+  const source = !!(data.source_text || data.original_photo);
+  const ready = mode === "manual" || mode === "review";
   return (
-    <div className="flex flex-col gap-3">
-      <input
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-        placeholder="Recipe name"
-        className="px-4 py-3 rounded-thumb border border-ink-l bg-card text-ink font-sans text-[14px] outline-none focus:border-accent"
-      />
-      <textarea
-        value={ingredientsText}
-        onChange={(e) => setIngredientsText(e.target.value)}
-        placeholder={"Ingredients — one per line\n2 eggs\n1 cup spinach\n1 tbsp olive oil"}
-        rows={5}
-        className="px-4 py-3 rounded-thumb border border-ink-l bg-card text-ink font-sans text-[14px] outline-none focus:border-accent resize-none"
-      />
-      <textarea
-        value={stepsText}
-        onChange={(e) => setStepsText(e.target.value)}
-        placeholder={"Steps — one per line\nHeat oil in pan\nAdd eggs and cook 2 min\nAdd spinach, fold"}
-        rows={5}
-        className="px-4 py-3 rounded-thumb border border-ink-l bg-card text-ink font-sans text-[14px] outline-none focus:border-accent resize-none"
-      />
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-        <input
-          value={servings}
-          onChange={(e) => setServings(e.target.value)}
-          placeholder="Servings"
-          inputMode="numeric"
-          className="px-3 py-2 rounded-thumb border border-ink-l bg-card text-ink font-mono text-[14px] outline-none focus:border-accent"
-        />
-        <input
-          value={prepMin}
-          onChange={(e) => setPrepMin(e.target.value)}
-          placeholder="Prep (min)"
-          inputMode="numeric"
-          className="px-3 py-2 rounded-thumb border border-ink-l bg-card text-ink font-mono text-[14px] outline-none focus:border-accent"
-        />
-        <input
-          value={cookMin}
-          onChange={(e) => setCookMin(e.target.value)}
-          placeholder="Bake/cook (min)"
-          inputMode="numeric"
-          className="px-3 py-2 rounded-thumb border border-ink-l bg-card text-ink font-mono text-[14px] outline-none focus:border-accent"
-        />
-        <input
-          value={totalMin > 0 ? String(totalMin) : ""}
-          readOnly
-          placeholder="Total (min)"
-          tabIndex={-1}
-          className="px-3 py-2 rounded-thumb border border-ink-l bg-paper-2 text-ink-3 font-mono text-[14px] cursor-default"
-        />
+    <Dialog open={open} size="lg" title="Add recipe" onClose={close}>
+      <div className="sticky top-0 z-10 bg-card border-b border-ink-l p-4 flex gap-2 justify-between items-center">
+        <h2 className="font-display text-2xl">
+          {mode === "drafts" ? "Drafts" : ready ? "Review recipe" : "Add recipe"}
+        </h2>
+        <button
+          className="min-h-11 w-11 grid place-items-center"
+          disabled={pending}
+          aria-label="Close"
+          onClick={close}
+        >
+          <X />
+        </button>
       </div>
-      <div className="flex flex-col gap-2">
-        <Label>tags</Label>
-        <div className="flex flex-wrap gap-2">
-          {COMMON_TAGS.map((t) => (
-            <Chip
-              key={t}
-              variant={tags.includes(t) ? "fill" : "default"}
-              interactive
-              onClick={() =>
-                setTags((cur) =>
-                  cur.includes(t) ? cur.filter((x) => x !== t) : [...cur, t],
-                )
-              }
-            >
-              {t}
-            </Chip>
-          ))}
-        </div>
-      </div>
-      <div className="flex flex-col gap-1">
-        <Label>tips</Label>
-        <Body size="xs" dim>
-          One tip per line.
-        </Body>
-        <textarea
-          value={tipsText}
-          onChange={(e) => setTipsText(e.target.value)}
-          placeholder="Use very ripe bananas for extra sweetness."
-          rows={3}
-          className="px-4 py-3 rounded-thumb border border-ink-l bg-card text-ink font-sans text-[14px] outline-none focus:border-accent resize-none"
-        />
-      </div>
-      {error ? <Body size="sm" className="text-danger">{error}</Body> : null}
-      <div>
-        <Btn variant="primary" onClick={save} disabled={pending}>
-          {pending ? "Saving…" : "Save to library"}
-        </Btn>
-      </div>
-    </div>
-  );
-}
-
-function RecipePreview({ recipe }: { recipe: GeneratedRecipe }) {
-  return (
-    <div className="rounded-card border border-ink-l p-5 flex flex-col gap-3 bg-paper-2/40">
-      <div className="flex items-center justify-between">
-        <H size="sm">{recipe.name}</H>
-        <Mono className="text-ink-3 text-[11px]">{recipe.time_min} min</Mono>
-      </div>
-      <div className="grid grid-cols-4 gap-2">
-        {[
-          ["kcal", recipe.kcal],
-          ["protein", `${recipe.protein}g`],
-          ["carbs", `${recipe.carbs}g`],
-          ["fat", `${recipe.fat}g`],
-        ].map(([k, v]) => (
-          <div key={k as string} className="flex flex-col">
-            <Label>{k as string}</Label>
-            <Mono className="text-ink text-[14px]">{v as string | number}</Mono>
+      <fieldset disabled={pending} className="p-5 min-w-0 grid gap-4 text-sm">
+        {(!ready ||
+          (mode === "manual" && !lines && !method && !data.ingredients.length && !data.steps.length)) && (
+          <div className="flex flex-wrap gap-1">
+            {modes.map(([key, label, Icon]) => (
+              <button
+                key={key}
+                onClick={() => modeButton(key)}
+                className="inline-flex gap-1 items-center px-2 min-h-11 rounded-thumb aria-pressed:bg-accent-tint aria-pressed:text-accent"
+                aria-pressed={mode === key}
+              >
+                <Icon size={17} />
+                {label}
+              </button>
+            ))}
           </div>
-        ))}
-      </div>
-      <div>
-        <Label>ingredients</Label>
-        <ul className="mt-2 flex flex-col gap-1">
-          {recipe.ingredients.slice(0, 8).map((ing, i) => (
-            <li key={i} className="text-ink-2 font-sans text-[13px]">
-              <Mono className="text-ink-3">
-                {ing.qty} {ing.unit}
-              </Mono>{" "}
-              {ing.name}
-            </li>
-          ))}
-        </ul>
-      </div>
-    </div>
+        )}
+        {mode === "drafts" ? (
+          drafts.map((d) => (
+            <div key={d.id} className="flex gap-2 items-center border-b border-ink-l">
+              <button
+                className="grow min-h-12 text-left break-words"
+                onClick={() =>
+                  run(async () => {
+                    const loaded = await readDraft(d.id);
+                    if (!loaded) throw new Error("Couldn't read this draft. Refresh and try again.");
+                    setId(d.id);
+                    setData(loaded);
+                    setDirty(false);
+                    setMode(
+                      loaded.ingredients.length || loaded.steps.length
+                        ? "review"
+                        : loaded.origin === "url"
+                          ? "url"
+                          : loaded.origin === "ai"
+                            ? "ai"
+                            : loaded.original_photo
+                              ? "photo"
+                              : loaded.origin === "paste"
+                                ? "paste"
+                                : "manual",
+                    );
+                  })
+                }
+              >
+                {d.title}
+              </button>
+              <button
+                aria-label={"Delete draft " + d.title}
+                className="min-h-11 w-11 grid place-items-center"
+                onClick={() => {
+                  if (window.confirm("Delete this draft permanently?"))
+                    run(async () => {
+                      if (!(await removeDraft(d.id))) throw new Error("Couldn’t remove that draft.");
+                      router.refresh();
+                      if (drafts.length === 1) onClose();
+                    });
+                }}
+              >
+                <Trash2 size={16} />
+              </button>
+            </div>
+          ))
+        ) : (
+          <>
+            <label>
+              Recipe title
+              <input
+                className={field}
+                value={data.name}
+                maxLength={300}
+                onChange={(e) => change({ name: e.target.value })}
+                placeholder="A title is enough to save a draft"
+              />
+            </label>
+            {mode === "url" && (
+              <>
+                <label>
+                  Recipe link
+                  <input
+                    type="url"
+                    className={field}
+                    value={data.source_url}
+                    onChange={(e) => {
+                      change({ source_url: e.target.value });
+                      setChoices([]);
+                      setFallback(false);
+                    }}
+                    placeholder="https://…"
+                  />
+                </label>
+                <button
+                  disabled={!data.source_url.trim()}
+                  className="kitchen-action kitchen-primary"
+                  onClick={() => link()}
+                >
+                  Read recipe
+                </button>
+                {fallback && (
+                  <>
+                    <button className="kitchen-action" onClick={() => link(true)}>
+                      Use AI to read this page
+                    </button>
+                    <button className="kitchen-action" onClick={() => modeButton("paste")}>
+                      Edit pasted page text
+                    </button>
+                  </>
+                )}
+                {choices.length > 0 && (
+                  <>
+                    <strong>Choose a recipe</strong>
+                    {choices.map((c, i) => (
+                      <button className="kitchen-action justify-between" key={i} onClick={() => review(c)}>
+                        {c.name || "Untitled"} · {c.ingredients.length} ingredients · {c.steps.length} steps
+                      </button>
+                    ))}
+                  </>
+                )}
+              </>
+            )}
+            {mode === "paste" && (
+              <>
+                <label>
+                  Paste the whole recipe. Separate ingredients and directions with headings.
+                  <textarea
+                    rows={10}
+                    className={field}
+                    maxLength={150000}
+                    placeholder={
+                      "Lemon dressing\nServes 4\nIngredients:\n1 lemon\nSalt to taste\nMethod:\nJuice the lemon.\nSeason."
+                    }
+                    value={data.source_text}
+                    onChange={(e) => change({ source_text: e.target.value })}
+                  />
+                </label>
+                <button
+                  disabled={!data.source_text.trim()}
+                  className="kitchen-action kitchen-primary"
+                  onClick={() => {
+                    mark("import");
+                    const recipe = pastedRecipe(data.source_text);
+                    review({ ...recipe, name: data.name || recipe.name, source_url: data.source_url });
+                  }}
+                >
+                  Read pasted text
+                </button>
+              </>
+            )}
+            {mode === "photo" && (
+              <>
+                <p>
+                  Save a private photo draft or send the scan to your configured AI provider for
+                  transcription.
+                </p>
+                <input
+                  className={field}
+                  type="file"
+                  accept="image/*"
+                  aria-label="Recipe photo"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) run(async () => change({ original_photo: (await preparePhoto(file)).dataUrl }));
+                  }}
+                />
+                {data.original_photo && (
+                  <>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img alt="Recipe scan" src={data.original_photo} className="max-h-72 object-contain" />
+                    <button
+                      className="kitchen-action kitchen-primary"
+                      onClick={() =>
+                        run(async () => {
+                          const parsed = await from("recipe-photo", { image_data_url: data.original_photo });
+                          review({
+                            ...parsed,
+                            original_photo: data.original_photo,
+                            name: data.name || parsed.name,
+                          });
+                        })
+                      }
+                    >
+                      Transcribe with AI
+                    </button>
+                    <button className="kitchen-action" onClick={() => review(data)}>
+                      Type from this photo
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+            {mode === "ai" && (
+              <>
+                <label>
+                  What would you like to make?
+                  <textarea
+                    className={field}
+                    rows={4}
+                    value={data.source_text}
+                    onChange={(e) => change({ source_text: e.target.value })}
+                    placeholder="A simple dinner using spinach and rice"
+                  />
+                </label>
+                <button
+                  className="kitchen-action kitchen-primary"
+                  disabled={data.source_text.trim().length < 5}
+                  onClick={() =>
+                    run(async () => {
+                      const result = await from("recipe-generate", { prompt: data.source_text });
+                      review({ ...blank("ai"), ...result, image_url: null, source_text: data.source_text });
+                    })
+                  }
+                >
+                  Suggest a recipe
+                </button>
+              </>
+            )}
+            {ready && (
+              <>
+                {source && (
+                  <details open className="p-3 bg-paper-2 rounded-thumb">
+                    <summary className="cursor-pointer min-h-10 font-semibold">
+                      Original · {data.origin}
+                    </summary>
+                    {data.original_photo && (
+                      <>
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img alt="Original recipe card" src={data.original_photo} className="w-full" />
+                      </>
+                    )}
+                    {data.source_text && (
+                      <p className="max-h-56 overflow-auto whitespace-pre-wrap break-words leading-6">
+                        {data.source_text}
+                      </p>
+                    )}
+                  </details>
+                )}
+                {data.origin !== "ai" && (
+                  <label className="flex items-center gap-2 min-h-11">
+                    <input
+                      type="checkbox"
+                      checked={data.origin === "family"}
+                      onChange={(e) =>
+                        change({
+                          origin: e.target.checked
+                            ? "family"
+                            : data.original_photo
+                              ? "photo"
+                              : data.source_url
+                                ? "url"
+                                : data.source_text
+                                  ? "paste"
+                                  : "manual",
+                        })
+                      }
+                    />{" "}
+                    Family recipe
+                  </label>
+                )}
+                {data.image_url && (
+                  <button className="kitchen-action" onClick={() => change({ image_url: null })}>
+                    Remove linked photo
+                  </button>
+                )}
+                <CaptureReview
+                  value={data}
+                  change={change}
+                  lines={lines}
+                  setLines={setLines}
+                  method={method}
+                  setMethod={setMethod}
+                />
+              </>
+            )}
+          </>
+        )}
+      </fieldset>
+      {mode !== "drafts" && (
+        <div className="sticky bottom-0 bg-card border-t border-ink-l px-5 py-3 flex flex-wrap gap-2">
+          {message && (
+            <p className="w-full text-danger" role="alert">
+              {message}
+            </p>
+          )}
+          {pending && (
+            <p role="status" className="w-full">
+              Working…
+            </p>
+          )}
+          <button className="kitchen-action grow" disabled={pending} onClick={() => save(true)}>
+            Save draft
+          </button>
+          {ready && (
+            <button
+              className="kitchen-action kitchen-primary grow"
+              disabled={pending}
+              onClick={() => save(false, confirm)}
+            >
+              {confirm ? "Save after review" : "Save to library"}
+            </button>
+          )}
+        </div>
+      )}
+      {mode === "drafts" && message && (
+        <p className="p-4 text-danger" role="alert">
+          {message}
+        </p>
+      )}
+    </Dialog>
   );
 }

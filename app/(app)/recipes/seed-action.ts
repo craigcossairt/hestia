@@ -14,46 +14,34 @@ export async function loadStarterRecipes() {
   } = await supabase.auth.getUser();
   if (!user) redirect("/login");
 
-  const { data: existing } = await supabase
+  const { data: existing, error: checkError } = await supabase
     .from("recipes")
-    .select("id")
+    .select("name")
     .eq("owner_id", user.id)
-    .limit(1);
-  if (existing && existing.length > 0) {
-    return { error: "You already have recipes — load skipped." };
-  }
+    .in(
+      "name",
+      SEED_RECIPES.map((recipe) => recipe.name),
+    );
+  if (checkError) return { error: checkError.message };
+  const names = new Set(existing?.map((row) => row.name));
+  const missing = SEED_RECIPES.filter((recipe) => !names.has(recipe.name));
+  if (!missing.length) return { error: "All 12 starters are already in your library." };
 
   const { data: inserted, error } = await supabase
     .from("recipes")
-    .insert(
-      SEED_RECIPES.map((r) => ({
-        owner_id: user.id,
-        name: r.name,
-        photo_url: r.photo_url,
-        ingredients_json: r.ingredients_json,
-        steps_json: r.steps_json,
-        kcal: r.kcal,
-        protein: r.protein,
-        carbs: r.carbs,
-        fat: r.fat,
-        time_min: r.time_min,
-        tags: r.tags,
-      })),
-    )
+    .insert(missing.map((recipe) => ({ ...recipe, owner_id: user.id })))
     .select("id");
 
   if (error) return { error: error.message };
 
   // Auto-bookmark them so they appear in Saved tab too.
   if (inserted) {
-    await supabase
-      .from("saved_recipes")
-      .insert(
-        inserted.map((r: { id: string }) => ({
-          user_id: user.id,
-          recipe_id: r.id,
-        })),
-      );
+    await supabase.from("saved_recipes").insert(
+      inserted.map((r: { id: string }) => ({
+        user_id: user.id,
+        recipe_id: r.id,
+      })),
+    );
   }
 
   revalidatePath("/recipes");

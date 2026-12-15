@@ -1,33 +1,25 @@
+import type { ThemeMode } from "@/lib/types/database";
 import { AppShell } from "@/components/shell/app-shell";
 import { PlanStalePrompt } from "@/components/plan/plan-stale-prompt";
-import { createClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { getAppearance } from "@/lib/supabase/viewer";
+import { isSupabaseConfigured } from "@/lib/supabase/server";
 import { readPlanStaleHintCookie } from "@/lib/plans/staleness";
 
-export default async function AppLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
+export default async function AppLayout({ children }: { children: React.ReactNode }) {
   let user: { name: string | null; email: string } | null = null;
-  let initialDark = false;
+  let theme: ThemeMode = "system";
+  let pinInventory = false;
 
   if (isSupabaseConfigured()) {
     try {
-      const supabase = await createClient();
-      const {
-        data: { user: authUser },
-      } = await supabase.auth.getUser();
+      const { user: authUser, profile } = await getAppearance();
       if (authUser) {
-        const { data: profile } = await supabase
-          .from("profiles")
-          .select("name, dark_mode")
-          .eq("id", authUser.id)
-          .maybeSingle();
         user = {
           name: profile?.name ?? null,
           email: authUser.email ?? "",
         };
-        initialDark = profile?.dark_mode ?? false;
+        theme = profile?.theme_mode ?? "system";
+        pinInventory = !!profile?.pin_inventory;
       }
     } catch {
       // unauthenticated — fine
@@ -41,7 +33,7 @@ export default async function AppLayout({
   const planStaleHint = user ? await readPlanStaleHintCookie() : null;
 
   return (
-    <AppShell user={user} initialDark={initialDark}>
+    <AppShell user={user} theme={theme} pinInventory={pinInventory}>
       {children}
       {planStaleHint ? <PlanStalePrompt hint={planStaleHint} /> : null}
     </AppShell>

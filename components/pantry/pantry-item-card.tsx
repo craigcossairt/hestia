@@ -1,160 +1,186 @@
 "use client";
-
 import { useState, useTransition } from "react";
-import { Minus, Plus, X } from "lucide-react";
-import { Card, FoodImage, Body, Mono, Chip, Btn } from "@/components/ds";
-import {
-  deletePantryItem,
-  updatePantryQty,
-  updatePantryExpiry,
-} from "@/app/(app)/inventory/actions";
-
-import { dateInTimeZone } from "@/lib/dates";
-
-interface PantryItemCardProps {
-  id: string;
-  name: string;
-  qty: number;
-  unit: string;
-  expiresAt: string | null;
-  photoUrl: string | null;
-  timeZone?: string;
-}
-
-function freshness(expiresAt: string | null): "fresh" | "use_soon" | "expired" | null {
-  if (!expiresAt) return null;
-  const now = Date.now();
-  const exp = new Date(expiresAt).getTime();
-  const diffDays = (exp - now) / (1000 * 60 * 60 * 24);
-  if (diffDays < 0) return "expired";
-  if (diffDays < 3) return "use_soon";
-  return "fresh";
-}
-
+import { Minus, Plus } from "lucide-react";
+import { Card, FoodImage } from "@/components/ds";
+import { correctStock } from "@/app/(app)/inventory/actions";
+import { addDays, dateInTimeZone } from "@/lib/dates";
 export function PantryItemCard({
   id,
   name,
   qty,
   unit,
+  pack,
   expiresAt,
   photoUrl,
-  timeZone = "UTC",
-}: PantryItemCardProps) {
-  const [expiryDate, setExpiryDate] = useState(() => expiresAt ? dateInTimeZone(expiresAt, timeZone) : "");
-  const [expiryStatus, setExpiryStatus] = useState<string | null>(null);
-  const [savingExpiry, saveExpiryTransition] = useTransition();
-  function saveExpiry(date: string | null) {
-    setExpiryStatus(null);
-    saveExpiryTransition(async () => {
-      try {
-        const result = await updatePantryExpiry(id, date);
-        if (result.error) setExpiryStatus(result.error);
-        else { setExpiryDate(date ?? ""); setExpiryStatus(date ? "Use-by date saved." : "Use-by date cleared."); }
-      } catch { setExpiryStatus("Could not save the date. Please retry."); }
-    });
-  }
+  timeZone,
+  today,
+  location,
+}: {
+  id: string;
+  name: string;
+  qty: number;
+  unit: string;
+  pack: string | null;
+  expiresAt: string | null;
+  photoUrl: string | null;
+  timeZone: string;
+  today: string;
+  location: string;
+}) {
+  const date = expiresAt ? dateInTimeZone(expiresAt, timeZone) : "";
+  const [expiry, setExpiry] = useState(date);
+  const [amount, setAmount] = useState(String(qty));
+  const [measure, setMeasure] = useState(unit);
+  const [size, setSize] = useState(pack ?? "");
+  const [message, setMessage] = useState("");
   const [pending, start] = useTransition();
-  const [draft, setDraft] = useState<string>(String(qty));
-  const f = freshness(expiresAt);
-
-  function commit(next: number) {
-    if (Number.isNaN(next) || next < 0) {
-      setDraft(String(qty));
-      return;
-    }
-    if (next === qty) return;
+  const edited = date !== expiry || amount !== String(qty) || measure !== unit || size !== (pack ?? "");
+  function change(next: number, nextUnit = unit, nextPack = pack) {
+    if (next === 0 && !window.confirm("Remove " + name + " from " + location + "?")) return;
     start(async () => {
-      const result = await updatePantryQty(id, next);
-      if (result?.error) setDraft(String(qty));
+      try {
+        const result = await correctStock({
+          id,
+          qty: next,
+          was: { qty, unit, pack, expiresAt },
+          unit: nextUnit,
+          size: nextPack,
+          useBy: date === expiry ? undefined : expiry || null,
+        });
+        setMessage(result.error || "Saved.");
+      } catch {
+        setMessage("Couldn’t confirm the change. Refresh inventory.");
+      }
     });
   }
-
-  function bump(delta: number) {
-    const next = Math.max(0, Math.round((qty + delta) * 100) / 100);
-    setDraft(String(next));
-    commit(next);
-  }
-
   return (
-    <Card className="overflow-hidden flex group relative">
-      <button
-        type="button"
-        disabled={pending}
-        onClick={() =>
-          start(async () => {
-            await deletePantryItem(id);
-          })
-        }
-        className="absolute top-1.5 right-1.5 z-10 p-1 rounded-full bg-card/80 text-ink-3 hover:text-danger opacity-0 group-hover:opacity-100 transition-opacity"
-        aria-label="remove"
-      >
-        <X size={12} strokeWidth={1.5} />
-      </button>
-      <div className="w-20 h-20 shrink-0">
-        <FoodImage
-          name={name}
-          src={photoUrl ?? undefined}
-          height={80}
-          rounded={false}
-          showLabel={false}
-        />
-      </div>
-      <div className="flex-1 px-3 py-2 flex flex-col gap-1.5 justify-center min-w-0">
-        <Body className="text-ink font-medium capitalize line-clamp-2 leading-tight">
-          {name}
-        </Body>
-        <div className="flex items-center justify-between gap-2">
-          <div className="inline-flex items-center gap-0.5">
-            <button
-              type="button"
-              disabled={pending || qty <= 0}
-              onClick={() => bump(-1)}
-              className="w-5 h-5 flex items-center justify-center rounded text-ink-3 hover:text-ink hover:bg-paper-2 transition-colors disabled:opacity-40"
-              aria-label="decrease"
-            >
-              <Minus size={11} strokeWidth={1.8} />
-            </button>
-            <input
-              type="number"
-              inputMode="decimal"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onBlur={() => commit(Number(draft))}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  (e.target as HTMLInputElement).blur();
-                }
-              }}
-              className="w-10 bg-transparent text-ink font-mono text-[12px] text-center outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none focus:bg-paper-2 rounded"
-            />
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() => bump(1)}
-              className="w-5 h-5 flex items-center justify-center rounded text-ink-3 hover:text-ink hover:bg-paper-2 transition-colors"
-              aria-label="increase"
-            >
-              <Plus size={11} strokeWidth={1.8} />
-            </button>
-            <Mono className="text-ink-3 text-[11px] ml-1">{unit}</Mono>
-          </div>
-          {f === "fresh" ? <Chip variant="success">Fresh</Chip> : null}
-          {f === "use_soon" ? <Chip variant="warn">Use soon</Chip> : null}
-          {f === "expired" ? <Chip variant="danger">Expired</Chip> : null}
+    <Card className="flex flex-col gap-2 p-4 min-w-0">
+      <div className="flex gap-3 items-center">
+        <div className="w-14 shrink-0">
+          <FoodImage name={name} src={photoUrl ?? undefined} height={56} showLabel={false} />
         </div>
-        <details className="text-sm mt-1">
-          <summary className="cursor-pointer py-2 underline">{expiresAt ? `Use by ${dateInTimeZone(expiresAt, timeZone)}` : "Add use-by date"}</summary>
-          <label className="flex flex-col gap-1">Use-by date
-            <input aria-label={`Use-by date for ${name}`} type="date" value={expiryDate} disabled={savingExpiry}
-              onChange={(event) => setExpiryDate(event.target.value)} className="min-w-0 w-full rounded-thumb border border-ink-l p-2 bg-card text-ink" />
-          </label>
-          <div className="flex flex-wrap gap-2 mt-2">
-            <Btn size="sm" variant="outline" disabled={savingExpiry || !expiryDate} onClick={() => saveExpiry(expiryDate)}>{savingExpiry ? "Saving..." : "Save date"}</Btn>
-            <Btn size="sm" variant="ghost" disabled={savingExpiry} onClick={() => saveExpiry(null)}>Clear date</Btn>
-          </div>
-          {expiryStatus && <p role="status" className="text-xs mt-1">{expiryStatus}</p>}
-        </details>
+        <div className="min-w-0">
+          <h3 className="text-lg font-medium capitalize leading-tight break-words">{name}</h3>
+          <p className="text-sm text-ink-2 capitalize">
+            {location}
+            {pack && " · " + pack + " each"}
+          </p>
+        </div>
       </div>
+      <fieldset disabled={pending} className="flex gap-1 items-center flex-wrap min-w-0">
+        <button
+          type="button"
+          disabled={edited}
+          onClick={() => change(Math.max(0, qty - 1))}
+          className="tool-button"
+          aria-label={"Decrease " + name}
+        >
+          <Minus size={17} />
+        </button>
+        <input
+          type="number"
+          step="any"
+          min="0"
+          inputMode="decimal"
+          aria-label={name + " amount"}
+          value={amount}
+          onChange={(e) => setAmount(e.target.value)}
+          className="kitchen-field w-20 text-center [appearance:textfield]"
+        />
+        <button
+          type="button"
+          disabled={edited}
+          onClick={() => change(qty + 1)}
+          className="tool-button"
+          aria-label={"Increase " + name}
+        >
+          <Plus size={17} />
+        </button>
+        <span className="text-sm text-ink-2 break-words">{unit}</span>
+      </fieldset>
+      {date && (
+        <p
+          className={
+            "text-sm " +
+            (date < today ? "text-danger" : date <= addDays(today, 4) ? "text-accent" : "text-ink-2")
+          }
+        >
+          {date < today
+            ? "Past recorded date · excluded from stock"
+            : date <= addDays(today, 4)
+              ? "Use soon"
+              : "Use by"}{" "}
+          · {date}
+        </p>
+      )}
+      <details className="text-sm">
+        <summary className="cursor-pointer underline min-h-11 py-3">Units, package size &amp; date</summary>
+        <fieldset className="grid gap-2" disabled={pending}>
+          <label>
+            Unit
+            <input
+              value={measure}
+              maxLength={80}
+              onChange={(e) => setMeasure(e.target.value)}
+              className="kitchen-field w-full"
+            />
+          </label>
+          <label>
+            Package size (optional)
+            <input
+              value={size}
+              maxLength={60}
+              onChange={(e) => setSize(e.target.value)}
+              className="kitchen-field w-full"
+              placeholder="e.g. 14 oz"
+            />
+          </label>
+          <label>
+            Use-by date
+            <input
+              type="date"
+              value={expiry}
+              onChange={(e) => setExpiry(e.target.value)}
+              className="kitchen-field w-full min-w-0"
+            />
+          </label>
+        </fieldset>
+      </details>
+      {edited ? (
+        <div className="flex flex-wrap gap-2">
+          <button
+            disabled={pending || amount === ""}
+            className="kitchen-action kitchen-primary"
+            onClick={() => change(Number(amount), measure, size || null)}
+          >
+            Save stock
+          </button>
+          <button
+            disabled={pending}
+            className="kitchen-action"
+            onClick={() => {
+              setAmount(String(qty));
+              setSize(pack ?? "");
+              setMeasure(unit);
+              setExpiry(date);
+            }}
+          >
+            Cancel
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          disabled={pending}
+          onClick={() => change(0)}
+          className="text-sm text-ink-2 min-h-11 underline self-start"
+        >
+          Used up
+        </button>
+      )}
+      <p className="text-sm" role="status">
+        {message}
+      </p>
     </Card>
   );
 }

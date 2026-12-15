@@ -17,6 +17,7 @@ const TTL_MS = 24 * 60 * 60 * 1000; // 24h
 
 export interface KrogerProductMatch {
   productId: string | null;
+  upc: string|null;
   description: string | null;
   priceCents: number | null; // regular shelf price
   salePriceCents: number | null; // promo / sale price if currently active
@@ -39,6 +40,7 @@ interface RawProductAisle {
 }
 interface RawProduct {
   productId: string;
+  upc?:string;
   description?: string;
   brand?: string;
   items?: RawProductItem[];
@@ -82,7 +84,7 @@ function pickProduct(
     const promo = dollarsToCents(item?.price?.promo);
     if (regular != null || promo != null) {
       return {
-        productId: p.productId,
+        productId: p.productId,upc:p.upc??null,
         description: p.description ?? null,
         priceCents: regular,
         salePriceCents: promo,
@@ -95,7 +97,7 @@ function pickProduct(
   // still display a name and avoid re-querying immediately.
   const p = products[0];
   return {
-    productId: p.productId,
+    productId: p.productId,upc:p.upc??null,
     description: p.description ?? null,
     priceCents: null,
     salePriceCents: null,
@@ -106,6 +108,7 @@ function pickProduct(
 
 interface CacheRow {
   product_id: string | null;
+  upc:string|null;
   description: string | null;
   price_cents: number | null;
   sale_price_cents: number | null;
@@ -116,7 +119,7 @@ interface CacheRow {
 
 function rowToMatch(row: CacheRow): KrogerProductMatch {
   return {
-    productId: row.product_id,
+    productId: row.product_id,upc:row.upc,
     description: row.description,
     priceCents: row.price_cents,
     salePriceCents: row.sale_price_cents,
@@ -157,7 +160,7 @@ async function lookupOne(args: {
     {
       location_id: args.locationId,
       query: q,
-      product_id: match?.productId ?? null,
+      product_id: match?.productId ?? null,upc:match?.upc??null,
       description: match?.description ?? null,
       price_cents: match?.priceCents ?? null,
       sale_price_cents: match?.salePriceCents ?? null,
@@ -187,12 +190,14 @@ export async function lookupPricesForList(args: {
   const missing = new Set(unique);
   if (!args.bypassCache) {
     const { data } = await args.supabase.from("kroger_price_cache")
-      .select("query, product_id, description, price_cents, sale_price_cents, aisle_number, size_text, fetched_at")
+      .select("query, product_id, upc, description, price_cents, sale_price_cents, aisle_number, size_text, fetched_at")
       .eq("location_id", args.locationId).in("query", unique);
     for (const row of data ?? []) {
       const query = String(row.query);
-      result.set(query, rowToMatch(row as CacheRow));
-      if (Date.now() - new Date(row.fetched_at).getTime() < TTL_MS) missing.delete(query);
+      if(Date.now()-new Date(row.fetched_at).getTime()<TTL_MS&&(!row.product_id||row.upc)){
+        result.set(query,row.product_id?rowToMatch(row as CacheRow):null);
+        missing.delete(query);
+      }
     }
   }
   const queries = [...missing];

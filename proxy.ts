@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { updateSession } from "@/lib/supabase/middleware";
 import { isEmailAllowed } from "@/lib/auth/allowlist";
 
-const PUBLIC_PATHS = ["/", "/login", "/auth", "/offline-shopping.html"];
+const PUBLIC_PATHS = ["/", "/login", "/auth", "/offline-shopping.html","/offline-cook.html","/offline-kit.css"];
 const DEV_PATHS = ["/dev"];
 
 function isPublic(pathname: string): boolean {
@@ -19,6 +19,7 @@ const TODAY_DEMO_PATHS = ["/today", "/dev"];
 
 export async function proxy(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
+  if(["/offline-shopping.html","/offline-cook.html","/offline-kit.css"].includes(pathname))return NextResponse.next();
   // This endpoint authenticates CRON_SECRET itself; cron has no browser session.
   if (pathname === "/api/cron/daily-insights") return NextResponse.next({ request });
   // No Supabase configured? Allow public pages + Today (demo mode); redirect

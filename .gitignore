@@ -57,3 +57,8 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Generated public offline reader, rebuilt by npm run dev/build
+/public/offline-reader.js
+/public/offline-kit.css
+/public/offline-version.js

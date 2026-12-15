@@ -2,8 +2,11 @@
 
 import { useState } from "react";
 import { Sparkles, ChevronDown } from "lucide-react";
-import { Btn, Body, Mono, Chip } from "@/components/ds";
-import { StreamingPreviewModal } from "./streaming-preview-modal";
+import { Btn, Body, Chip } from "@/components/ds";
+import dynamic from "next/dynamic";
+import { DialogLoading } from "@/components/ds/dialog-loading";
+
+const StreamingPreviewModal = dynamic(() => import("./streaming-preview-modal").then(m => m.StreamingPreviewModal), { loading: DialogLoading });
 
 interface SlotConfig {
   snack: boolean;
@@ -26,6 +29,7 @@ export function GenerateWeekButton({
   const [slots, setSlots] = useState<SlotConfig>(
     inferredDefaults ?? { snack: false, dessert: false, beverage: false },
   );
+  const [dinnersOnly,setDinnersOnly]=useState(false);
   const [regenerate, setRegenerate] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
 
@@ -33,7 +37,7 @@ export function GenerateWeekButton({
     setSlots((cur) => ({ ...cur, [key]: !cur[key] }));
   }
 
-  const includesExtras = slots.snack || slots.dessert || slots.beverage;
+
 
   return (
     <>
@@ -41,9 +45,7 @@ export function GenerateWeekButton({
         <div className="flex items-center gap-2 flex-wrap">
           <Btn variant="primary" onClick={() => setModalOpen(true)}>
             <Sparkles size={14} strokeWidth={1.5} />
-            {regenerate
-              ? "Regenerate this week's meals"
-              : "Generate this week's meals"}
+            {regenerate?"Preview replacements":"Fill gaps only"}{dinnersOnly?" · Dinners":""}
           </Btn>
           <Btn
             variant="ghost"
@@ -66,14 +68,9 @@ export function GenerateWeekButton({
 
         {showOptions ? (
           <div className="rounded-card border border-ink-l bg-card p-4 flex flex-col gap-3 max-w-2xl">
-            <div className="flex items-baseline justify-between">
-              <Mono className="text-ink-3 text-[10.5px] uppercase tracking-[1.4px]">
-                Include slots
-              </Mono>
-              <Body size="xs" dim>
-                Breakfast, lunch, and dinner are always generated.
-              </Body>
-            </div>
+            <label className="flex items-center gap-2 min-h-11"><input className="size-5" type="checkbox" checked={dinnersOnly} onChange={e=>setDinnersOnly(e.target.checked)}/>Dinners only</label>
+            {!dinnersOnly&&<>
+            <Body size="sm">Breakfast, lunch and dinner, plus any of these meals</Body>
             <div className="flex flex-wrap gap-2">
               <Chip
                 variant={slots.snack ? "fill" : "default"}
@@ -106,6 +103,7 @@ export function GenerateWeekButton({
               </Body>
             ) : null}
 
+            </>}
             <div className="border-t border-ink-l/40 pt-3 flex items-start gap-2">
               <input
                 type="checkbox"
@@ -116,41 +114,29 @@ export function GenerateWeekButton({
               />
               <label htmlFor="regenerate" className="flex flex-col cursor-pointer">
                 <span className="font-sans text-[13px] text-ink">
-                  Regenerate the whole week
+                  Offer replacements for scheduled meals
                 </span>
                 <Body size="xs" dim>
-                  Wipes any planned-but-not-yet-cooked entries first. Logged
-                  or skipped meals are never touched.
+                  Replaces only meals you approve. Cooked, logged and skipped slots stay as they are.
                 </Body>
               </label>
             </div>
 
-            {includesExtras ? (
-              <Body size="xs" dim>
-                Generating breakfast + lunch + dinner +{" "}
-                {[
-                  slots.snack && "snack",
-                  slots.dessert && "dessert",
-                  slots.beverage && "beverage",
-                ]
-                  .filter(Boolean)
-                  .join(" + ")}{" "}
-                for 7 days. Meals stream in as Hestia drafts them.
-              </Body>
-            ) : null}
+            <Body size="sm" dim>Review suggestions before adding them to Plan and Shop.</Body>
           </div>
         ) : null}
       </div>
 
-      <StreamingPreviewModal
+      {modalOpen && <StreamingPreviewModal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
         weekStart={weekStart}
+        dinnersOnly={dinnersOnly}
         includeSnack={slots.snack}
         includeDessert={slots.dessert}
         includeBeverage={slots.beverage}
         regenerate={regenerate}
-      />
+      />}
     </>
   );
 }

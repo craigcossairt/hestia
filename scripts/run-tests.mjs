@@ -7,5 +7,5 @@ function discover(directory) {
     return entry.isDirectory() ? discover(path) : entry.name.endsWith(".test.ts") ? [path] : [];
   });
 }
-const result = spawnSync(process.execPath, ["--experimental-strip-types", "--test", ...discover("lib")], { stdio: "inherit" });
+const result = spawnSync(process.execPath, ["--experimental-strip-types", "--import", "./scripts/register-source.mjs", "--test", ...discover("lib")], { stdio: "inherit" });
 process.exit(result.status ?? 1);

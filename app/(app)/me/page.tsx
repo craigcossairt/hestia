@@ -1,9 +1,11 @@
+import { TimingPanel } from "@/components/me/timing-panel";
+import { RecipeArchive } from "@/components/me/recipe-archive";
 import { HouseholdPreferences } from "@/components/me/household-preferences";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { H, Body, Btn, Label, Card, Mono } from "@/components/ds";
 import { LogoutForm } from "@/components/shell/logout-form";
-import { createClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { getViewer } from "@/lib/supabase/viewer";
 import { ProfileSection } from "@/components/me/profile-section";
 import { DietSection } from "@/components/me/diet-section";
 import { HealthSection } from "@/components/me/health-section";
@@ -16,14 +18,13 @@ import { WeightSection } from "@/components/me/weight-section";
 import type { AccentPreset } from "@/lib/types/database";
 
 export default async function MePage() {
-  const supabase = isSupabaseConfigured() ? await createClient() : null;
-  const user = supabase ? (await supabase.auth.getUser()).data.user : null;
-  if (!user || !supabase) redirect("/login");
+  const { supabase, user } = await getViewer();
+  if (!user) redirect("/login");
 
   const { data: profile } = await supabase
     .from("profiles")
     .select(
-      "name, sex, age, height_cm, weight_kg, activity, goal, kcal_target, protein_target, carbs_target, fat_target, dietary_restrictions, allergies, disliked_foods, medical_conditions, schedule_json, accent_preset, dark_mode, auto_decrement_pantry, onboarded_at, preferred_kroger_location_id, preferred_kroger_location_name, preferred_kroger_zip, kroger_user_id, kroger_access_token, never_shop_items, timezone, nutrition_tracking",
+      "name, sex, age, height_cm, weight_kg, activity, goal, kcal_target, protein_target, carbs_target, fat_target, dietary_restrictions, allergies, disliked_foods, medical_conditions, schedule_json, accent_preset, theme_mode, pin_inventory, auto_decrement_pantry, onboarded_at, preferred_kroger_location_id, preferred_kroger_location_name, preferred_kroger_zip, kroger_user_id, kroger_token_expires_at, usual_staples, never_shop_items, timezone, nutrition_tracking",
     )
     .eq("id", user.id)
     .maybeSingle();
@@ -61,19 +62,24 @@ export default async function MePage() {
           Me
         </H>
         <Body size="lg" dim>
-          Edit anything below — Hestia uses it to compute targets and generate
-          recipes. Manage household members on{" "}
-          <Link
-            href="/family"
-            className="text-accent underline underline-offset-2"
-          >
+          Edit anything below — Hestia uses it to compute targets and generate recipes. Manage household
+          members on{" "}
+          <Link href="/family" className="text-accent underline underline-offset-2">
             Family
           </Link>
           .
         </Body>
       </header>
 
-      <HouseholdPreferences timeZone={profile.timezone ?? "UTC"} nutritionTracking={profile.nutrition_tracking !== false} />
+      <AppearanceSection
+        initialAccent={(profile.accent_preset as AccentPreset) ?? "dusk"}
+        theme={profile.theme_mode ?? "system"}
+        pinInventory={!!profile.pin_inventory}
+      />
+      <HouseholdPreferences
+        timeZone={profile.timezone ?? "UTC"}
+        nutritionTracking={profile.nutrition_tracking !== false}
+      />
 
       <ProfileSection
         profile={{
@@ -111,44 +117,38 @@ export default async function MePage() {
         }}
       />
 
-      <AppearanceSection
-        initialAccent={(profile.accent_preset as AccentPreset) ?? "charcoal"}
-        initialDark={profile.dark_mode ?? false}
-      />
-
       <CookingSection initialAutoDecrement={profile.auto_decrement_pantry ?? false} />
 
+      <div id="staples">
+        <NeverShopSection initial={profile.usual_staples ?? []} staples />
+      </div>
       <NeverShopSection
-        initial={
-          (profile as { never_shop_items?: string[] | null }).never_shop_items ?? []
-        }
+        initial={(profile as { never_shop_items?: string[] | null }).never_shop_items ?? []}
       />
+
+      <RecipeArchive owner={user.id} />
 
       <KrogerSection
         initialLocationId={
-          (profile as { preferred_kroger_location_id?: string | null })
-            .preferred_kroger_location_id ?? null
+          (profile as { preferred_kroger_location_id?: string | null }).preferred_kroger_location_id ?? null
         }
         initialLocationName={
-          (profile as { preferred_kroger_location_name?: string | null })
-            .preferred_kroger_location_name ?? null
-        }
-        initialZip={
-          (profile as { preferred_kroger_zip?: string | null }).preferred_kroger_zip ??
+          (profile as { preferred_kroger_location_name?: string | null }).preferred_kroger_location_name ??
           null
         }
+        initialZip={(profile as { preferred_kroger_zip?: string | null }).preferred_kroger_zip ?? null}
         // Use the kroger_user_id when present, otherwise fall back to a
         // stable placeholder string so the UI can detect "connected"
         // without needing the Kroger user id specifically (the token
         // alone is enough — kroger_user_id is just for display).
         initialConnectedKrogerUserId={
-          (profile as { kroger_access_token?: string | null }).kroger_access_token
-            ? ((profile as { kroger_user_id?: string | null }).kroger_user_id ??
-              "connected")
+          (profile as { kroger_token_expires_at?: string | null }).kroger_token_expires_at
+            ? ((profile as { kroger_user_id?: string | null }).kroger_user_id ?? "connected")
             : null
         }
       />
 
+      <TimingPanel />
       <Card className="p-6 flex flex-col gap-3">
         <Label accent>account</Label>
         <Body size="sm">

@@ -16,9 +16,8 @@ function isAllowlisted(email: string): boolean {
   return isEmailAllowed(email);
 }
 
-// Send an OTP code (NOT a magic link). Skipping emailRedirectTo tells Supabase
-// to email a 6-digit code instead. Avoids PKCE/cookie/redirect complexity that
-// breaks the magic-link flow on Next.js App Router.
+// Supabase sends the code when the sign-up and magic link templates
+// include {{ .Token }}. See the setup instructions in the README.
 export async function sendOtp(_prev: unknown, formData: FormData) {
   const email = (formData.get("email") as string | null)?.trim();
   if (!email) {
@@ -51,7 +50,7 @@ export async function sendOtp(_prev: unknown, formData: FormData) {
   return { step: "code" as const, email };
 }
 
-// Verify the 6-digit code. On success, Supabase sets session cookies on the
+// Verify the emailed code. On success, Supabase sets session cookies on the
 // current request — the next navigation will see the user signed in.
 export async function verifyOtp(_prev: unknown, formData: FormData) {
   const email = (formData.get("email") as string | null)?.trim();

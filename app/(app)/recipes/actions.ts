@@ -3,12 +3,10 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import type { GeneratedRecipe } from "@/lib/ai/prompts/recipe";
-import {
-  formatMacroRefineError,
-  maybeRefineRecipe,
-  refineRecipeMacrosDetailed,
-} from "@/lib/nutrition/recipe-macros";
+import { z } from "zod";
+import { captureSchema, webUrl } from "@/lib/recipes/capture-schema";
+import { MAX_PHOTO_BYTES } from "@/lib/recipes/photo";
+import { formatMacroRefineError, refineRecipeMacrosDetailed } from "@/lib/nutrition/recipe-macros";
 
 async function getUserOrRedirect() {
   const supabase = await createClient();
@@ -19,229 +17,142 @@ async function getUserOrRedirect() {
   return { supabase, user };
 }
 
-export async function saveGeneratedRecipe(
-  recipe: GeneratedRecipe & {
-    source_url?: string | null;
-    source_image_url?: string | null;
-    photo_url?: string | null;
-    prep_min?: number | null;
-    cook_min?: number | null;
-  },
-) {
+export async function setSavedRecipe(recipeId: string, saved: boolean) {
   const { supabase, user } = await getUserOrRedirect();
-
-  // Refine the AI's per-serving macros against USDA FoodData Central
-  // when USDA_API_KEY is configured. No-op (returns input unchanged) when
-  // the key is missing or coverage is too low to trust.
-  const refined = await maybeRefineRecipe(recipe);
-
-  const { data, error } = await supabase
-    .from("recipes")
-    .insert({
-      owner_id: user.id,
-      name: refined.name,
-      photo_url: refined.photo_url ?? null,
-      source_url: refined.source_url ?? null,
-      source_image_url: refined.source_image_url ?? null,
-      ingredients_json: refined.ingredients,
-      steps_json: refined.steps,
-      kcal: refined.kcal,
-      protein: refined.protein,
-      carbs: refined.carbs,
-      fat: refined.fat,
-      time_min: refined.time_min,
-      prep_min: recipe.prep_min ?? null,
-      cook_min: recipe.cook_min ?? null,
-      servings: refined.servings ?? 4,
-      family_notes_json: refined.family_modifications ?? [],
-      tips_json: refined.tips ?? [],
-      tags: refined.tags,
-    })
-    .select("id")
-    .single();
-
-  if (error) return { error: error.message };
-
-  // Auto-bookmark for the creator.
-  await supabase
-    .from("saved_recipes")
-    .insert({ user_id: user.id, recipe_id: data.id })
-    .select();
-
-  revalidatePath("/recipes");
-  return { id: data.id };
-}
-
-export async function toggleSavedRecipe(recipeId: string) {
-  const { supabase, user } = await getUserOrRedirect();
-  const { data: existing } = await supabase
-    .from("saved_recipes")
-    .select("recipe_id")
-    .eq("user_id", user.id)
-    .eq("recipe_id", recipeId)
-    .maybeSingle();
-
-  if (existing) {
-    await supabase
-      .from("saved_recipes")
-      .delete()
-      .eq("user_id", user.id)
-      .eq("recipe_id", recipeId);
-  } else {
-    await supabase
-      .from("saved_recipes")
-      .insert({ user_id: user.id, recipe_id: recipeId });
-  }
-  revalidatePath("/recipes");
-  revalidatePath(`/recipes/${recipeId}`);
-}
-
-export async function rateRecipe(recipeId: string, rating: number) {
-  if (rating < 1 || rating > 5) return { error: "Invalid rating" };
-  const { supabase, user } = await getUserOrRedirect();
-  await supabase
-    .from("recipe_ratings")
-    .upsert(
-      {
-        user_id: user.id,
-        recipe_id: recipeId,
-        rating,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "user_id,recipe_id" },
-    );
-  revalidatePath(`/recipes/${recipeId}`);
-  revalidatePath("/recipes");
-}
-
-export async function deleteRecipe(recipeId: string) {
-  const { supabase } = await getUserOrRedirect();
-  await supabase.from("recipes").delete().eq("id", recipeId);
-  revalidatePath("/recipes");
-  redirect("/recipes");
-}
-
-// Edit-form patch payload. Every field is optional — undefined means
-// "don't touch", null means "explicitly clear" (only valid for
-// nullable columns like photo_url).
-export interface RecipePatch {
-  name?: string;
-  photo_url?: string | null;
-  time_min?: number;
-  prep_min?: number | null;
-  cook_min?: number | null;
-  servings?: number;
-  kcal?: number;
-  protein?: number;
-  carbs?: number;
-  fat?: number;
-  ingredients?: Array<{
-    name: string;
-    qty: number;
-    unit: string;
-    aisle?: string;
-    optional?: boolean;
-  }>;
-  steps?: Array<{ text: string; timer_sec?: number }>;
-  tags?: string[];
-  tips?: string[];
-}
-
-// Update a recipe the user owns. RLS would block cross-user writes
-// anyway, but we double-check ownership at the application layer so we
-// can return a clean error string instead of a confusing PostgREST
-// "0 rows affected" silent no-op.
-export async function updateRecipe(recipeId: string, patch: RecipePatch) {
-  const { supabase, user } = await getUserOrRedirect();
-
-  const { data: existing } = await supabase
-    .from("recipes")
-    .select("owner_id")
-    .eq("id", recipeId)
-    .maybeSingle();
-  if (!existing) return { error: "Recipe not found." };
-  if (existing.owner_id !== user.id) {
-    return { error: "You can't edit a recipe you don't own." };
-  }
-
-  const update: Record<string, unknown> = {};
-  if (patch.name !== undefined) update.name = patch.name;
-  if (patch.photo_url !== undefined) update.photo_url = patch.photo_url;
-  if (patch.time_min !== undefined) update.time_min = patch.time_min;
-  if (patch.prep_min !== undefined) update.prep_min = patch.prep_min;
-  if (patch.cook_min !== undefined) update.cook_min = patch.cook_min;
-  if (patch.servings !== undefined) update.servings = patch.servings;
-  if (patch.kcal !== undefined) update.kcal = patch.kcal;
-  if (patch.protein !== undefined) update.protein = patch.protein;
-  if (patch.carbs !== undefined) update.carbs = patch.carbs;
-  if (patch.fat !== undefined) update.fat = patch.fat;
-  if (patch.ingredients !== undefined)
-    update.ingredients_json = patch.ingredients;
-  if (patch.steps !== undefined) update.steps_json = patch.steps;
-  if (patch.tags !== undefined) update.tags = patch.tags;
-  if (patch.tips !== undefined) update.tips_json = patch.tips;
-
-  const { error } = await supabase
-    .from("recipes")
-    .update(update)
-    .eq("id", recipeId);
-  if (error) return { error: error.message };
-
+  const table = supabase.from("saved_recipes");
+  const { error } = saved
+    ? await table.upsert(
+        { user_id: user.id, recipe_id: recipeId },
+        { onConflict: "user_id,recipe_id", ignoreDuplicates: true },
+      )
+    : await table.delete().eq("user_id", user.id).eq("recipe_id", recipeId);
+  if (error) return { error: "Couldn’t update this bookmark. Try again." };
   revalidatePath("/recipes");
   revalidatePath(`/recipes/${recipeId}`);
   return { ok: true };
 }
 
-// Upload a recipe photo to the `recipe-photos` Storage bucket and
-// return the public URL. Path: {user_id}/{recipe_id}/{ts}.{ext}.
-//
-// Called via the edit form's <input type="file"> handler. We accept
-// the file as base64 from the client to keep this a simple server
-// action (Next.js server actions don't yet stream multipart well).
-export async function uploadRecipePhoto(args: {
-  recipeId: string;
-  filename: string; // original filename, used only for the extension
-  base64: string; // raw base64 without the data: prefix
-  contentType: string;
-}) {
+export async function rateRecipe(recipeId: string, rating: number) {
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) return { error: "Invalid rating" };
   const { supabase, user } = await getUserOrRedirect();
-  const ext = args.filename.split(".").pop()?.toLowerCase() || "jpg";
-  if (!/^(jpe?g|png|webp|gif)$/.test(ext)) {
-    return { error: "Use JPG, PNG, WEBP, or GIF." };
-  }
-  // 8MB cap (post-decode). base64 is ~4/3 the binary size, so cap at
-  // ~10.7MB encoded length.
-  if (args.base64.length > 11_000_000) {
-    return { error: "Image too large (8MB max)." };
-  }
-
-  const buffer = Buffer.from(args.base64, "base64");
-  const path = `${user.id}/${args.recipeId}/${Date.now()}.${ext}`;
-  const { error: upErr } = await supabase.storage
-    .from("recipe-photos")
-    .upload(path, buffer, {
-      contentType: args.contentType || `image/${ext === "jpg" ? "jpeg" : ext}`,
-      upsert: false,
-    });
-  if (upErr) return { error: upErr.message };
-
-  const { data: pub } = supabase.storage
-    .from("recipe-photos")
-    .getPublicUrl(path);
-
-  // Persist the new URL on the recipe immediately so the form state and
-  // DB stay in sync even if the user navigates away before saving.
-  await supabase
-    .from("recipes")
-    .update({ photo_url: pub.publicUrl })
-    .eq("id", args.recipeId)
-    .eq("owner_id", user.id);
-
-  revalidatePath(`/recipes/${args.recipeId}`);
-  return { ok: true, url: pub.publicUrl };
+  const { error } = await supabase.from("recipe_ratings").upsert(
+    {
+      user_id: user.id,
+      recipe_id: recipeId,
+      rating,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "user_id,recipe_id" },
+  );
+  if (error) return { error: "Couldn’t save this rating. Try again." };
+  revalidatePath(`/recipes/${recipeId}`);
+  revalidatePath("/recipes");
+  return { ok: true };
 }
 
-/** Re-estimate per-serving macros from current ingredients via USDA. */
+export async function deleteRecipe(recipeId: string, revision: string) {
+  const { supabase, user } = await getUserOrRedirect();
+  const { data, error } = await supabase
+    .from("recipes")
+    .delete()
+    .eq("id", recipeId)
+    .eq("owner_id", user.id)
+    .eq("revision", revision)
+    .select("id")
+    .maybeSingle();
+  if (error || !data)
+    return { error: "Couldn’t delete this recipe. Check the latest version before trying again." };
+  for (const path of ["/recipes", "/plan", "/shop", "/today", "/inventory"]) revalidatePath(path);
+  redirect("/recipes");
+}
+
+const editSchema = captureSchema
+  .pick({
+    name: true,
+    time_min: true,
+    prep_min: true,
+    cook_min: true,
+    kcal: true,
+    protein: true,
+    carbs: true,
+    fat: true,
+    nutrition_source: true,
+    ingredients: true,
+    steps: true,
+    tags: true,
+    tips: true,
+  })
+  .extend({
+    revision: z.string().uuid(),
+    photo_url: webUrl.nullable().optional(),
+    servings: z.number().int().min(1).max(100),
+    yield_confirmed: z.boolean(),
+  });
+export type RecipePatch = z.infer<typeof editSchema>;
+
+export async function updateRecipe(recipeId: string, patch: RecipePatch) {
+  const { supabase, user } = await getUserOrRedirect();
+  const checked = editSchema.safeParse(patch);
+  if (!checked.success)
+    return {
+      error: "Check " + checked.error.issues[0].path.join(" ") + ". " + checked.error.issues[0].message,
+    };
+  const { revision, ingredients, steps, tips, ...fields } = checked.data;
+  if (
+    !fields.name.trim() ||
+    !steps.length ||
+    steps.some((s) => !s.text.trim()) ||
+    !ingredients.length ||
+    ingredients.some((i) => !i.name.trim())
+  )
+    return { error: "Finish the title, ingredient names and steps before saving." };
+  if ([fields.kcal, fields.protein, fields.carbs, fields.fat].every((n) => n === null))
+    fields.nutrition_source = "unknown";
+  const { error, data } = await supabase
+    .from("recipes")
+    .update({
+      ...fields,
+      name: fields.name.trim(),
+      ingredients_json: ingredients,
+      steps_json: steps,
+      tips_json: tips ?? [],
+    })
+    .eq("id", recipeId)
+    .eq("owner_id", user.id)
+    .eq("revision", revision)
+    .select("id")
+    .maybeSingle();
+  if (error) return { error: error.message };
+  if (!data)
+    return {
+      error:
+        "The recipe changed while you were editing. Keep your edits here and open the latest version in a new tab.",
+    };
+  revalidatePath("/recipes", "layout");
+  return { ok: true };
+}
+
+// Photo-only updates keep the active cooking revision intact. An upload
+// replaces the private image and links it to the recipe atomically.
+export async function uploadRecipePhoto(args: { recipeId: string; base64: string; contentType: string }) {
+  const { supabase } = await getUserOrRedirect();
+  if (
+    args.contentType !== "image/jpeg" ||
+    args.base64.length > (MAX_PHOTO_BYTES * 4) / 3 ||
+    !/^\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(args.base64)
+  ) {
+    return { error: "Choose a smaller JPEG and try again." };
+  }
+  const { data, error } = await supabase.rpc("attach_recipe_dish", {
+    p_recipe: args.recipeId,
+    p_jpeg: "data:image/jpeg;base64," + args.base64,
+  });
+  if (error || !data)
+    return { error: "Couldn’t attach the photo. Check that you own this recipe and try again." };
+  revalidatePath("/recipes", "layout");
+  return { ok: true, url: data as string };
+}
+
 export async function recalculateRecipeMacros(
   recipeId: string,
   data: {
@@ -268,22 +179,8 @@ export async function recalculateRecipeMacros(
   if (!result.ok) {
     return { error: formatMacroRefineError(result) };
   }
+  // The cook can compare the estimate and discard it until Save.
   const refined = result.macros;
-
-  const { error } = await supabase
-    .from("recipes")
-    .update({
-      kcal: refined.kcal,
-      protein: refined.protein,
-      carbs: refined.carbs,
-      fat: refined.fat,
-    })
-    .eq("id", recipeId)
-    .eq("owner_id", user.id);
-  if (error) return { error: error.message };
-
-  revalidatePath("/recipes");
-  revalidatePath(`/recipes/${recipeId}`);
   return {
     ok: true,
     kcal: refined.kcal,

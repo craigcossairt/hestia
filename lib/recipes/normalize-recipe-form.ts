@@ -1,6 +1,6 @@
 import type { Ingredient, Step } from "@/lib/types/database";
 import { parseIngredientLine } from "@/lib/recipes/parse-ingredient-line";
-import { parseStepTimer } from "@/lib/recipes/parse-step-timer";
+import { stepTimer } from "@/lib/recipes/parse-step-timer";
 
 /** Looks like manual create stored the full line in `name` without parsing qty. */
 function looksUnparsed(ing: Ingredient): boolean {
@@ -15,16 +15,14 @@ export function normalizeIngredients(ingredients: Ingredient[]): Ingredient[] {
     if (parsed.unit === "each" && parsed.qty === 1 && parsed.name === ing.name) {
       return ing;
     }
-    return { ...ing, qty: parsed.qty, unit: parsed.unit, name: parsed.name };
+    return { ...ing, ...parsed };
   });
 }
 
 export function normalizeSteps(steps: Step[]): Step[] {
   return steps.map((step) => {
     if (step.timer_sec != null && step.timer_sec > 0) return step;
-    const sec = parseStepTimer(step.text);
-    if (sec == null) return step;
-    return { ...step, timer_sec: sec };
+    return { ...step, ...stepTimer(step.text) };
   });
 }
 

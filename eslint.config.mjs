@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    "public/offline-reader.js",
+    "public/offline-version.js",
     "design_handoff_meal_planner/**",
     "supabase/.temp/**",
   ]),

@@ -3,11 +3,9 @@ import { generateObject } from "ai";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { checkAiQuota } from "@/lib/ai/quota";
-import { getXai, MODELS } from "@/lib/ai/grok";
-import {
-  FamilyTonightSchema,
-  familyTonightPrompt,
-} from "@/lib/ai/prompts/family-tonight";
+import { getModel, getProviderOptions } from "@/lib/ai/provider";
+import { selectDiners, recipeConflicts, suggestionConflicts, checkLabel } from "@/lib/recipes/diners";
+import { FamilyTonightSchema, familyTonightPrompt } from "@/lib/ai/prompts/family-tonight";
 import type { FamilyMember } from "@/lib/family";
 
 export const maxDuration = 30;
@@ -29,13 +27,10 @@ export async function POST(req: NextRequest) {
   } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const quota = await checkAiQuota(supabase, user.id);
-  if (!quota.ok && quota.response) return quota.response;
-
   const [{ data: profile }, { data: recipe }] = await Promise.all([
     supabase
       .from("profiles")
-      .select("family_json")
+      .select("family_json,allergies,dietary_restrictions")
       .eq("id", user.id)
       .maybeSingle(),
     supabase
@@ -45,16 +40,30 @@ export async function POST(req: NextRequest) {
       .maybeSingle(),
   ]);
 
+  if (!profile) return NextResponse.json({ error: "Unable to read household exclusions." }, { status: 503 });
   const family = (profile?.family_json as FamilyMember[] | null) ?? [];
   if (family.length === 0) {
-    return NextResponse.json(
-      { error: "No family members configured." },
-      { status: 412 },
-    );
+    return NextResponse.json({ error: "No family members configured." }, { status: 412 });
   }
   if (!recipe) {
     return NextResponse.json({ error: "Recipe not found." }, { status: 404 });
   }
+
+  const diners = selectDiners(profile);
+  const blocked = recipeConflicts(
+    { name: recipe.name, ingredients: recipe.ingredients_json ?? [], steps: recipe.steps_json ?? [] },
+    diners,
+  );
+  if (blocked.length)
+    return NextResponse.json(
+      {
+        error:
+          "This recipe mentions " +
+          blocked.join(", ") +
+          ". Check household exclusions and choose another recipe.",
+      },
+      { status: 422 },
+    );
 
   // Build a compact summary of the recipe for the prompt.
   type Ing = { name: string; qty: number; unit: string };
@@ -63,26 +72,38 @@ export async function POST(req: NextRequest) {
     `Macros: ${recipe.kcal ?? "—"} kcal, ${recipe.protein ?? "—"}g protein per serving.`,
     recipe.time_min ? `Time: ${recipe.time_min} min.` : "",
     `Tags: ${(recipe.tags ?? []).join(", ") || "none"}.`,
-    `Ingredients: ${ing.slice(0, 12).map((i) => `${i.qty} ${i.unit} ${i.name}`).join(", ")}.`,
+    `Ingredients: ${ing.map((i) => `${i.qty} ${i.unit} ${i.name}`).join(", ")}.`,
   ]
     .filter(Boolean)
     .join("\n");
 
   try {
-    const xai = getXai();
+    const model = getModel("fast");
+    const quota = await checkAiQuota(supabase, user.id);
+    if (!quota.ok && quota.response) return quota.response;
     const { object } = await generateObject({
-      model: xai(MODELS.fast),
+      model,
+      providerOptions: getProviderOptions({ disableSearch: true }),
       schema: FamilyTonightSchema,
       prompt: familyTonightPrompt({
         recipe_name: recipe.name,
-        recipe_summary: summary,
+        recipe_summary:
+          summary +
+          "\nExclude from every plate: " +
+          [...diners.allergies, ...diners.dietary_restrictions].join(", "),
         members: family,
       }),
     });
-    return NextResponse.json(object);
-  } catch (err) {
+    const conflicts = suggestionConflicts(object, diners);
+    if (conflicts.length)
+      return NextResponse.json(
+        { error: "The suggestion mentions " + conflicts.join(", ") + ". Choose another recipe." },
+        { status: 422 },
+      );
+    return NextResponse.json({ ...object, allergen_notes: [checkLabel, ...object.allergen_notes] });
+  } catch {
     return NextResponse.json(
-      { error: (err as Error).message },
+      { error: "Family suggestions are unavailable. Check your AI configuration and try again." },
       { status: 500 },
     );
   }

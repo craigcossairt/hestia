@@ -119,6 +119,7 @@ function ManualMode({
   defaultLocation: PantryLocation;
   onSaved: () => void;
 }) {
+  const [pack,setPack]=useState("");
   const [expiresOn, setExpiresOn] = useState("");
   const [status, setStatus] = useState("");
   const [name, setName] = useState("");
@@ -139,14 +140,15 @@ function ManualMode({
       const result = await addPantryItem({
         name: finalName,
         expires_on: expiresOn || null,
-        qty: Number(qty) || 1,
+        qty: Number(qty),
+        package_size:pack||null,
         unit,
         location,
       });
       if (result?.error) setError(result.error);
       else {
         setName("");
-        setExpiresOn("");
+        setExpiresOn("");setPack("");
         setStatus(`Added ${finalName}.`);
         onSaved();
       }
@@ -186,7 +188,7 @@ function ManualMode({
         />
         <select
           value={unit}
-          onChange={(e) => setUnit(e.target.value)}
+          onChange={(e) => {setUnit(e.target.value);setPack("");}}
           className="px-2 py-2 rounded-thumb border border-ink-l bg-card text-ink font-mono text-[12px] outline-none focus:border-accent"
         >
           {[
@@ -203,7 +205,7 @@ function ManualMode({
             "can",
             "box",
             "bag",
-            "bottle",
+            "bottle","jar","carton","package","fl oz","pint","qt","gallon","clove","slice","bunch",
           ].map((u) => (
             <option key={u}>{u}</option>
           ))}
@@ -222,6 +224,9 @@ function ManualMode({
           </Chip>
         ))}
       </div>
+      {["can","box","bag","bottle","jar","carton","package"].includes(unit)&&<label className="grid gap-1 text-sm">Size of each {unit} (optional)
+        <input className="kitchen-field" value={pack} onChange={e=>setPack(e.target.value)} placeholder="e.g. 14 oz" maxLength={60}/>
+      </label>}
       <label className="flex flex-col gap-1 text-sm">Use-by date (optional)
         <input type="date" value={expiresOn} onChange={(event) => setExpiresOn(event.target.value)} disabled={pending}
           className="px-3 py-2 rounded-thumb border border-ink-l bg-card text-ink" />

@@ -1,4 +1,5 @@
 import { notFound, redirect } from "next/navigation";
+import { recipeHref } from "@/lib/plans/meal-link";
 import Link from "next/link";
 import { H, Body, Label } from "@/components/ds";
 import { createClient } from "@/lib/supabase/server";
@@ -7,27 +8,26 @@ import type { Ingredient, Step } from "@/lib/types/database";
 
 export default async function EditRecipePage({
   params,
+  searchParams,
 }: {
+  searchParams: Promise<{ plan?: string }>;
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
+  const back = recipeHref(id, (await searchParams).plan);
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) redirect("/login");
 
-  const { data: recipe } = await supabase
-    .from("recipes")
-    .select("*")
-    .eq("id", id)
-    .maybeSingle();
+  const { data: recipe } = await supabase.from("recipes").select("*").eq("id", id).maybeSingle();
 
   if (!recipe) notFound();
   // Owner-only: bounce back to the detail page if someone tries to edit
   // a recipe they don't own. The server action would also reject, but a
   // pre-flight check keeps the UX clean.
-  if (recipe.owner_id !== user.id) redirect(`/recipes/${id}`);
+  if (recipe.owner_id !== user.id) redirect(back);
 
   return (
     <div className="px-6 md:px-12 py-8 md:py-12 max-w-3xl mx-auto flex flex-col gap-6">
@@ -37,11 +37,8 @@ export default async function EditRecipePage({
           {recipe.name}
         </H>
         <Body size="sm" dim>
-          Changes save immediately on the form below.{" "}
-          <Link
-            href={`/recipes/${id}`}
-            className="underline underline-offset-2 hover:text-ink"
-          >
+          Save to create a revision. Dish photo uploads appear immediately.{" "}
+          <Link href={back} className="underline underline-offset-2 hover:text-ink">
             Back to recipe
           </Link>
         </Body>
@@ -49,17 +46,21 @@ export default async function EditRecipePage({
 
       <EditRecipeForm
         recipeId={id}
+        back={back}
         initial={{
           name: recipe.name,
+          revision: recipe.revision,
+          yield_confirmed: recipe.yield_confirmed,
+          nutrition_source: recipe.nutrition_source ?? "unknown",
           photo_url: recipe.photo_url ?? null,
-          time_min: recipe.time_min ?? 30,
+          time_min: recipe.time_min,
           prep_min: recipe.prep_min,
           cook_min: recipe.cook_min,
-          servings: recipe.servings ?? 4,
-          kcal: recipe.kcal ?? 0,
-          protein: recipe.protein ?? 0,
-          carbs: recipe.carbs ?? 0,
-          fat: recipe.fat ?? 0,
+          servings: recipe.servings,
+          kcal: recipe.kcal,
+          protein: recipe.protein,
+          carbs: recipe.carbs,
+          fat: recipe.fat,
           ingredients: (recipe.ingredients_json ?? []) as Ingredient[],
           steps: (recipe.steps_json ?? []) as Step[],
           tags: recipe.tags ?? [],

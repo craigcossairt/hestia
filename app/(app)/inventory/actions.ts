@@ -20,11 +20,13 @@ function bumpRevalidations() {
   revalidatePath("/inventory");
   revalidatePath("/shop");
   revalidatePath("/today");
+  revalidatePath("/recipes", "layout");
 }
 
 export async function addPantryItem(item: {
   name: string;
   qty?: number;
+  package_size?: string | null;
   unit?: string;
   location?: PantryLocation;
   source?: PantrySource;
@@ -33,18 +35,24 @@ export async function addPantryItem(item: {
   photo_url?: string | null;
 }) {
   const { supabase, user } = await getUserOrRedirect();
-  let expiresAt = item.expires_at ?? null;
-  if (item.expires_on) {
-    if (!isCalendarDate(item.expires_on)) return { error: "Choose a valid use-by date." };
-    const { data: profile, error } = await supabase.from("profiles").select("timezone").eq("id", user.id).single();
-    if (error) return { error: "Could not read your household timezone. Please retry." };
-    try { expiresAt = new Date(Date.parse(dayBoundsUtc(item.expires_on, normalizeTimeZone(profile.timezone)).end) - 1).toISOString(); }
-    catch { return { error: "Choose a valid use-by date in your household timezone." }; }
-  }
+  if (
+    !item.name.trim() ||
+    !Number.isFinite(item.qty ?? 1) ||
+    (item.qty ?? 1) <= 0 ||
+    (!item.unit?.trim() && item.unit !== undefined) ||
+    (item.package_size?.length ?? 0) > 60
+  )
+    return { error: "Check the name, amount, unit and package size." };
+  const date = item.expires_on
+    ? await endOfHouseholdDay(supabase, user.id, item.expires_on)
+    : { expiresAt: item.expires_at ?? null };
+  if ("error" in date) return { error: date.error };
+  const expiresAt = date.expiresAt;
   const { error } = await supabase.from("pantry_items").insert({
     user_id: user.id,
     name: item.name.toLowerCase().trim(),
     qty: item.qty ?? 1,
+    package_size: item.package_size?.trim() || null,
     unit: item.unit ?? "each",
     location: item.location ?? "pantry",
     source: item.source ?? "manual",
@@ -73,22 +81,34 @@ export async function addOrIncrementPantryItem(item: {
   const { supabase, user } = await getUserOrRedirect();
   const normalizedName = item.name.toLowerCase().trim();
 
-  const { data: existing } = await supabase
+  if (!normalizedName || !Number.isFinite(item.qty) || item.qty <= 0 || !item.unit.trim())
+    return { error: "Check the name, amount and unit." };
+  const { data: existing, error: readError } = await supabase
     .from("pantry_items")
     .select("id, qty")
     .eq("user_id", user.id)
     .eq("name", normalizedName)
     .eq("unit", item.unit)
     .eq("location", item.location)
+    .is("package_size", null)
+    .is("expires_at", null)
+    .limit(1)
     .maybeSingle();
 
+  if (readError) return { error: "Couldn’t check existing stock. Please retry." };
   if (existing) {
-    const { error } = await supabase
+    const { data: updated, error } = await supabase
       .from("pantry_items")
       .update({ qty: (existing.qty ?? 0) + item.qty })
       .eq("id", existing.id)
-      .eq("user_id", user.id);
-    if (error) return { error: error.message };
+      .eq("qty", existing.qty)
+      .eq("unit", item.unit)
+      .is("package_size", null)
+      .is("expires_at", null)
+      .eq("user_id", user.id)
+      .select("id")
+      .maybeSingle();
+    if (error || !updated) return { error: "This item changed. Refresh inventory and try again." };
   } else {
     const { error } = await supabase.from("pantry_items").insert({
       user_id: user.id,
@@ -130,92 +150,69 @@ export async function bulkAddPantryItems(
   bumpRevalidations();
 }
 
-export async function deletePantryItem(id: string) {
-  const { supabase, user } = await getUserOrRedirect();
-  await supabase.from("pantry_items").delete().eq("id", id).eq("user_id", user.id);
-  bumpRevalidations();
-}
-
-export async function updatePantryQty(id: string, qty: number) {
-  if (qty < 0) return { error: "Quantity must be ≥ 0." };
-  const { supabase, user } = await getUserOrRedirect();
-  if (qty === 0) {
-    // Auto-cleanup: a zeroed item is just gone.
-    const { error } = await supabase
-      .from("pantry_items")
-      .delete()
-      .eq("id", id)
-      .eq("user_id", user.id);
-    if (error) return { error: error.message };
-  } else {
-    const { error } = await supabase
-      .from("pantry_items")
-      .update({ qty })
-      .eq("id", id)
-      .eq("user_id", user.id);
-    if (error) return { error: error.message };
-  }
-  bumpRevalidations();
-}
-
-// Subtract recipe ingredients from matching pantry items. Best-effort:
-// fuzzy substring match on name, only decrement when the unit matches.
-// Mismatches are silently skipped (they'll surface on the shopping list).
-export async function decrementInventoryFromIngredients(
-  ingredients: Array<{ name: string; qty: number; unit: string }>,
+async function endOfHouseholdDay(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  userId: string,
+  date: string,
 ) {
-  if (!ingredients?.length) return { matched: 0 };
-  const { supabase, user } = await getUserOrRedirect();
-  const { data: items } = await supabase
-    .from("pantry_items")
-    .select("id, name, qty, unit")
-    .eq("user_id", user.id);
-  if (!items?.length) return { matched: 0 };
-
-  let matched = 0;
-  for (const ing of ingredients) {
-    const ingName = ing.name.toLowerCase().trim();
-    if (!ingName) continue;
-    // Prefer the most specific match (longest name overlap).
-    const candidate = items
-      .filter(
-        (it) =>
-          it.unit === ing.unit &&
-          (it.name.includes(ingName) || ingName.includes(it.name)),
-      )
-      .sort((a, b) => b.name.length - a.name.length)[0];
-    if (!candidate) continue;
-    const nextQty = (candidate.qty ?? 0) - ing.qty;
-    if (nextQty <= 0) {
-      await supabase.from("pantry_items").delete().eq("id", candidate.id);
-    } else {
-      await supabase
-        .from("pantry_items")
-        .update({ qty: nextQty })
-        .eq("id", candidate.id);
-    }
-    matched++;
+  if (!isCalendarDate(date)) return { error: "Choose a valid use-by date." };
+  const { data: profile, error } = await supabase
+    .from("profiles")
+    .select("timezone")
+    .eq("id", userId)
+    .single();
+  if (error || !profile) return { error: "Couldn’t read your household timezone. Try again." };
+  try {
+    return {
+      expiresAt: new Date(
+        Date.parse(dayBoundsUtc(date, normalizeTimeZone(profile.timezone)).end) - 1,
+      ).toISOString(),
+    };
+  } catch {
+    return { error: "Choose a valid date in the household timezone." };
   }
-  bumpRevalidations();
-  return { matched };
 }
 
-/** A use-by date remains valid through the end of that household calendar day. */
-export async function updatePantryExpiry(id: string, date: string | null) {
-  if (!z.string().uuid().safeParse(id).success || (date !== null && !isCalendarDate(date))) {
-    return { error: "Choose a valid item and use-by date." };
-  }
+const correction = z.object({
+  id: z.string().uuid(),
+  qty: z.number().finite().min(0).max(1000000),
+  unit: z.string().trim().min(1).max(80),
+  size: z.string().trim().max(60).nullable(),
+  useBy: z.string().refine(isCalendarDate).nullable().optional(),
+  was: z.object({
+    qty: z.number().finite().nonnegative(),
+    unit: z.string(),
+    pack: z.string().nullable(),
+    expiresAt: z.string().nullable(),
+  }),
+});
+// Compare every value that the cook saw. An old card cannot overwrite a
+// deduction, unit correction or use-by date saved in another tab.
+export async function correctStock(input: z.infer<typeof correction>) {
+  const parsed = correction.safeParse(input);
+  if (!parsed.success) return { error: "Check the amount, unit, package size and date." };
   const { supabase, user } = await getUserOrRedirect();
-  let expiresAt: string | null = null;
-  if (date) {
-    const { data: profile, error } = await supabase.from("profiles").select("timezone").eq("id", user.id).single();
-    if (error) return { error: "Could not read your household timezone. Please retry." };
-    try { expiresAt = new Date(Date.parse(dayBoundsUtc(date, normalizeTimeZone(profile.timezone)).end) - 1).toISOString(); }
-    catch { return { error: "Choose a valid use-by date in your household timezone." }; }
-  }
-  const { data, error } = await supabase.from("pantry_items").update({ expires_at: expiresAt })
-    .eq("id", id).eq("user_id", user.id).select("id").maybeSingle();
-  if (error || !data) return { error: "The date was not saved. This item may have been removed." };
+  const { id, qty, was, unit, size, useBy } = parsed.data;
+  const date = useBy ? await endOfHouseholdDay(supabase, user.id, useBy) : { expiresAt: useBy };
+  if ("error" in date) return { error: date.error };
+  const table = supabase.from("pantry_items");
+  const query =
+    qty === 0
+      ? table.delete()
+      : table.update({
+          qty,
+          unit,
+          package_size: size || null,
+          ...(date.expiresAt !== undefined ? { expires_at: date.expiresAt } : {}),
+        });
+  query.eq("id", id).eq("user_id", user.id).eq("qty", was.qty).eq("unit", was.unit);
+  if (was.pack === null) query.is("package_size", null);
+  else query.eq("package_size", was.pack);
+  if (was.expiresAt === null) query.is("expires_at", null);
+  else query.eq("expires_at", was.expiresAt);
+  const { data, error } = await query.select("id").maybeSingle();
+  if (error || !data)
+    return { error: "The item changed or couldn’t be saved. Refresh to check the current stock." };
   bumpRevalidations();
   return { ok: true };
 }

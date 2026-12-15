@@ -1,49 +1,57 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
-import { Sun, Moon } from "lucide-react";
+import { useOptimistic, useState, useTransition } from "react";
+import { Sun, Moon, Monitor } from "lucide-react";
 import { updateAppearance } from "@/app/(app)/me/actions";
-import { cn } from "@/lib/utils";
+import type { ThemeMode } from "@/lib/types/database";
 
-interface ThemeToggleProps {
-  initialDark: boolean;
-  collapsed?: boolean;
-}
+export function ThemeToggle({ theme, collapsed }: { theme: ThemeMode; collapsed?: boolean }) {
+  const [value, setValue] = useOptimistic(theme);
+  const [error, setError] = useState(false);
+  const [pending, start] = useTransition();
+  const Icon = value === "system" ? Monitor : value === "dark" ? Moon : Sun;
 
-export function ThemeToggle({ initialDark, collapsed }: ThemeToggleProps) {
-  const [dark, setDark] = useState(initialDark);
-  const [, start] = useTransition();
-
-  useEffect(() => {
-    const html = document.documentElement;
-    if (dark) html.classList.add("dark");
-    else html.classList.remove("dark");
-  }, [dark]);
-
-  function toggle() {
-    const next = !dark;
-    setDark(next);
+  function change(next: ThemeMode) {
+    setError(false);
+    document.documentElement.setAttribute("data-theme", next);
     start(async () => {
-      await updateAppearance({ dark_mode: next });
+      setValue(next);
+      try {
+        const result = await updateAppearance({ theme_mode: next });
+        if (result.error) throw new Error(result.error);
+      } catch {
+        document.documentElement.setAttribute("data-theme", theme);
+        setError(true);
+      }
     });
   }
 
   return (
-    <button
-      type="button"
-      onClick={toggle}
-      title={dark ? "Switch to light" : "Switch to dark"}
-      aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
-      className={cn(
-        "flex items-center justify-center rounded-thumb text-ink-3 hover:text-ink hover:bg-paper-3 transition-colors",
-        collapsed ? "w-9 h-9" : "w-9 h-9",
+    <div>
+      <label
+        title={`Theme · ${value}`}
+        className="relative min-h-11 min-w-11 flex items-center justify-center gap-2 rounded-thumb hover:bg-paper-3 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent px-2 text-sm text-ink"
+      >
+        <Icon size={18} aria-hidden />
+        <select
+          aria-label="Theme"
+          value={value}
+          disabled={pending}
+          onChange={(e) => change(e.target.value as ThemeMode)}
+          className={
+            collapsed ? "absolute inset-0 opacity-0 cursor-pointer" : "min-h-11 bg-transparent cursor-pointer"
+          }
+        >
+          <option value="system">System</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </label>
+      {error && (
+        <p className="text-danger text-xs" role="alert">
+          Couldn’t save theme
+        </p>
       )}
-    >
-      {dark ? (
-        <Sun size={16} strokeWidth={1.5} />
-      ) : (
-        <Moon size={16} strokeWidth={1.5} />
-      )}
-    </button>
+    </div>
   );
 }

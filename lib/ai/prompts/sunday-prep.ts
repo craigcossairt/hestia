@@ -60,6 +60,7 @@ export function sundayPrepPrompt(args: {
   goal: string | null;
   protein_target: number | null;
   dietary_restrictions: string[];
+  allergies:string[];
   pantry_hints: string[];
   user_request?: string;
 }) {
@@ -73,6 +74,7 @@ that overlap across meals.
 Constraints:
 ${nutritionModeInstruction(args.nutrition_tracking)}
 - US-based user. Use US units (cup, tbsp, tsp, oz, lb).
+${args.allergies.length ? `- Exclude all household allergies from every dish and tip: ${args.allergies.join(", ")}.` : ""}
 ${args.dietary_restrictions.length ? `- Respect dietary preferences: ${args.dietary_restrictions.join(", ")}.` : ""}
 ${args.goal ? `- Aligned with goal: ${args.goal}.` : ""}
 ${args.protein_target ? `- Bias protein density (target ${args.protein_target}g/day).` : ""}

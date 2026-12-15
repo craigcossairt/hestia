@@ -24,7 +24,7 @@ export function toggleCookTimer(timers: CookTimer[], stepIndex: number, duration
   return [...timers.filter((timer) => timer.stepIndex !== stepIndex), next].sort((a, b) => a.stepIndex - b.stepIndex);
 }
 
-export function settleCookTimers(timers: CookTimer[], now: number): CookTimer[] {
+export function settleCookTimers<T extends CookTimer>(timers: T[], now: number): T[] {
   if (!timers.some((timer) => timer.endsAt != null && timer.endsAt <= now)) return timers;
   return timers.map((timer) => timer.endsAt != null && timer.endsAt <= now
     ? { ...timer, endsAt: null, remainingSec: 0, completed: true }

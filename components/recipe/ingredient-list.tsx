@@ -1,81 +1,70 @@
 "use client";
 
-import { useState } from "react";
-import { ArrowLeftRight } from "lucide-react";
-import { Body, Mono, Chip, Check } from "@/components/ds";
-import { SubstitutionDrawer } from "./substitution-drawer";
-import type { Ingredient } from "@/lib/types/database";
-
-interface IngredientListProps {
-  ingredients: Ingredient[];
-  recipeName: string;
-  pantryNames: Set<string>;
-}
+import { ArrowLeftRight, Check } from "lucide-react";
+import { amount } from "@/lib/recipes/amount";
+import type { Line } from "@/lib/recipes/flow";
+import type { Readiness } from "@/lib/grocery/availability";
 
 export function IngredientList({
   ingredients,
-  recipeName,
-  pantryNames,
-}: IngredientListProps) {
-  const [checked, setChecked] = useState<Set<number>>(new Set());
-  const [subTarget, setSubTarget] = useState<string | null>(null);
-
-  const toggle = (i: number) => {
-    setChecked((prev) => {
-      const next = new Set(prev);
-      if (next.has(i)) next.delete(i);
-      else next.add(i);
-      return next;
-    });
-  };
-
+  checked,
+  onCheck,
+  onSwap,
+  levels,
+}: {
+  ingredients: (Line & { shown?: string })[];
+  checked: string[];
+  onCheck?: (id: string) => void;
+  onSwap?: (line: Line) => void;
+  levels?: Readiness[];
+}) {
   return (
-    <>
-      <ul className="flex flex-col">
-        {ingredients.map((ing, i) => {
-          const inPantry = pantryNames.has(ing.name.toLowerCase());
-          const isChecked = checked.has(i);
-          return (
-            <li
-              key={i}
-              className="flex items-center gap-3 py-3 border-b border-ink-l/50 last:border-b-0"
-            >
-              <Check checked={isChecked} onChange={() => toggle(i)} />
-              <div className="flex-1 flex items-baseline gap-2 flex-wrap">
-                <Mono className="text-ink-3 text-[12.5px]">
-                  {ing.qty} {ing.unit}
-                </Mono>
-                <Body
-                  className={isChecked ? "line-through text-ink-3" : "text-ink"}
+    <ul className="ingredient-lines">
+      {ingredients.map((line, i) => {
+        const done = checked.includes(line.id);
+        return (
+          <li key={line.id}>
+            {line.section && ingredients[i - 1]?.section !== line.section && (
+              <h4 className="font-semibold pt-4">{line.section}</h4>
+            )}
+            <div className="flex gap-1 items-center">
+              {!onCheck ? (
+                <div className="ingredient-line">
+                  <span className="col-span-2">
+                    {line.name}
+                    {line.optional ? " · optional" : ""}
+                  </span>
+                  <span className="font-semibold tabular-nums text-right">{line.shown ?? amount(line)}</span>
+                </div>
+              ) : (
+                <button className="ingredient-line" aria-pressed={done} onClick={() => onCheck(line.id)}>
+                  <span className="ingredient-box">{done && <Check size={16} />}</span>
+                  <span>
+                    <span className={done ? "line-through text-ink-3" : ""}>{line.name}</span>
+                    {line.optional && !levels && <small> · optional</small>}
+                    {levels && (
+                      <small className={levels[i]?.state === "short" ? "text-warm" : "text-ink-3"}>
+                        {levels[i]?.label}
+                      </small>
+                    )}
+                  </span>
+                  <span className="font-semibold tabular-nums text-right">{line.shown ?? amount(line)}</span>
+                </button>
+              )}
+              {onSwap && (
+                <button
+                  className="tool-button"
+                  title="Find a substitute"
+                  aria-label={"Find a substitute for " + line.name}
+                  onClick={() => onSwap(line)}
                 >
-                  {ing.name}
-                </Body>
-                {inPantry ? (
-                  <Chip variant="success">In stock</Chip>
-                ) : (
-                  <Chip variant="dim">Need</Chip>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => setSubTarget(ing.name)}
-                className="text-ink-3 hover:text-ink p-1.5 rounded-thumb hover:bg-paper-2 transition-colors"
-                aria-label={`substitute ${ing.name}`}
-              >
-                <ArrowLeftRight size={14} strokeWidth={1.5} />
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-      {subTarget ? (
-        <SubstitutionDrawer
-          open
-          onClose={() => setSubTarget(null)}
-          ingredient={subTarget}
-          recipeName={recipeName}
-        />
-      ) : null}
-    </>
+                  <ArrowLeftRight size={18} />
+                </button>
+              )}
+            </div>
+          </li>
+        );
+      })}
+    </ul>
   );
 }

@@ -73,7 +73,7 @@ const PACKAGES = new Set([
   "stick",
   "block",
   "container",
-  "head",
+  "head", "clove", "pinch", "slice", "bunch", "sprig",
 ]);
 
 function normalizeRaw(unit: string): string {
@@ -81,6 +81,7 @@ function normalizeRaw(unit: string): string {
     .trim()
     .toLowerCase()
     // Strip a trailing 's' for plurals — but preserve known irregulars.
+    .replace(/\b(pint|quart|tsp|tbsp)s$/, "$1")
     .replace(/\bcups$/, "cup")
     .replace(/\bgallons$/, "gallon")
     .replace(/\btablespoons$/, "tbsp")
@@ -102,6 +103,8 @@ function normalizeRaw(unit: string): string {
     .replace(/\bsticks$/, "stick")
     .replace(/\bblocks$/, "block")
     .replace(/\bcontainers$/, "container")
+    .replace(/\b(clove|slice|sprig)s$/, "$1")
+    .replace(/\b(pinch|bunch)es$/, "$1")
     .replace(/\bheads$/, "head")
     .replace(/\beach\.?s?$/, "each");
 }
@@ -130,7 +133,7 @@ const SIZE_ADJECTIVE_UNITS = new Set([
 // recipe to clean it up.
 function singularizeNoun(name: string): string {
   const lower = name.toLowerCase();
-  if (lower.length < 4) return name;
+  if (lower.length < 4 || /^(asparagus|hummus|couscous|molasses|citrus|bass|swiss|watercress)$/.test(lower)) return name;
   const KEEP_AS_IS = /(oats|greens|grits|chips|sprouts|leaves|seeds|nuts|peas|berries)$/;
   if (KEEP_AS_IS.test(lower)) return name;
   if (lower.endsWith("ies")) return name.slice(0, -3) + "y"; // berries → berry
@@ -184,13 +187,13 @@ export function canonicalize(
   const u = normalizeRaw(rawUnit);
   const name = normalizeName(rawName);
 
-  if (u in VOLUMES_TSP) {
+  if (Object.hasOwn(VOLUMES_TSP,u)) {
     return { name, unit: u, category: "volume", baseQty: qty * VOLUMES_TSP[u] };
   }
-  if (u in WEIGHTS_G) {
+  if (Object.hasOwn(WEIGHTS_G,u)) {
     return { name, unit: u, category: "weight", baseQty: qty * WEIGHTS_G[u] };
   }
-  if (u in COUNTS) {
+  if (Object.hasOwn(COUNTS,u)) {
     return { name, unit: u, category: "count", baseQty: qty * COUNTS[u] };
   }
   if (PACKAGES.has(u)) {
@@ -266,6 +269,7 @@ export function displayQty(
     }
     // Non-liquid OR unknown: cap at cup. "20 cups of spinach" reads
     // better than "1.25 gallons of spinach" on a shopping list.
+    if (opts.unitHint==="cup" && baseQty>=6 && baseQty<48) return { qty: round(baseQty / 48), unit:"cup" };
     if (baseQty >= 48) return { qty: round(baseQty / 48), unit: "cup" };
     if (baseQty >= 3) return { qty: round(baseQty / 3), unit: "tbsp" };
     return { qty: round(baseQty), unit: "tsp" };
@@ -287,7 +291,5 @@ export function displayQty(
 }
 
 function round(n: number): number {
-  // 1 decimal for fractional, integer otherwise.
-  if (Number.isInteger(n)) return n;
-  return Math.round(n * 10) / 10;
+  return n > 0 && n < .001 ? n : Math.round(n * 1000) / 1000;
 }

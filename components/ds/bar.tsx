@@ -33,7 +33,7 @@ export function Bar({
         style={{ width: `${pct}%`, background: color }}
         className={cn(
           "h-full rounded-full transition-[width] duration-300",
-          !color && "bg-accent",
+          !color && "bg-action",
           fillClassName,
         )}
       />

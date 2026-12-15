@@ -27,7 +27,7 @@ export function Check({
       style={{ width: size, height: size }}
       className={cn(
         "rounded-[5px] border-[1.6px] flex items-center justify-center shrink-0 transition-colors duration-150",
-        checked ? "bg-accent border-accent" : "bg-transparent border-ink-3",
+        checked ? "bg-action border-accent" : "bg-transparent border-ink-3",
         interactive ? "cursor-pointer" : "cursor-default",
         disabled && "opacity-50",
         className,
@@ -38,7 +38,7 @@ export function Check({
           width={size * 0.6}
           height={size * 0.6}
           viewBox="0 0 12 12"
-          stroke="var(--color-paper)"
+          stroke="var(--color-action-ink)"
           strokeWidth="2"
           fill="none"
           strokeLinecap="round"

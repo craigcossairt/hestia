@@ -33,7 +33,8 @@ export function ShopRefresh({ withPrices }: ShopRefreshProps) {
   function refresh(forcePrices: boolean) {
     startTransition(() => {
       if (forcePrices && withPrices) {
-        router.push(`/shop?fresh=${Date.now()}`);
+        const current=new URLSearchParams(window.location.search);
+        current.set("fresh",String(Date.now()));router.push("/shop?"+current);
       } else {
         router.refresh();
       }
@@ -41,7 +42,7 @@ export function ShopRefresh({ withPrices }: ShopRefreshProps) {
   }
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center justify-end gap-1 max-w-[45%]">
       <Btn
         variant="ghost"
         size="sm"
@@ -61,9 +62,9 @@ export function ShopRefresh({ withPrices }: ShopRefreshProps) {
           type="button"
           onClick={() => refresh(true)}
           disabled={isPending}
-          className="font-mono text-[10.5px] uppercase tracking-[1.4px] text-ink-3 hover:text-ink transition-colors disabled:opacity-50"
+          className="text-sm min-h-11 text-ink-3 hover:text-ink transition-colors disabled:opacity-50"
         >
-          force-refresh prices
+          Refresh prices
         </button>
       ) : null}
     </div>

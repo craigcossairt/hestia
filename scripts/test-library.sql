@@ -29,4 +29,28 @@ begin
  if grocery_spend_total(now()-interval '7 days') <> 900 then raise exception 'spend lost ninth purchase or crossed household'; end if;
  if (select count(*) from profiles) <> 1 then raise exception 'profile RLS failed'; end if;
 end $$;
+
+insert into recipes(owner_id,name,ingredients_json,tags,origin) values
+ (auth.uid(),'Cereal','[{"name":"milk","qty":2,"unit":"cups"}]',array['breakfast'],'seed'),
+ (auth.uid(),'Pudding','[{"name":"milk","qty":6,"unit":"tbsp"},{"name":"milk","qty":0.25,"unit":"cup"}]',array['breakfast'],'family'),
+ (auth.uid(),'Beans','[{"name":"beans","qty":1,"unit":"can","package_size":"14 oz"}]',array['dinner'],'photo'),
+ (auth.uid(),'Beans unknown','[{"name":"beans","qty":1,"unit":"can"}]',array['dinner'],'paste'),
+ (auth.uid(),'Chai','[{"name":"milk","qty":8,"unit":"tablespoons"},{"name":"cinnamon","qty":1,"unit":"tsp","optional":true}]',array['breakfast'],'ai');
+insert into saved_recipes(user_id,recipe_id) select auth.uid(),id from recipes where name='Cereal';
+insert into pantry_items(user_id,name,qty,unit,package_size) values
+ (auth.uid(),'milk',.5,'cup',null),(auth.uid(),'beans',1,'jar','14 oz'),(auth.uid(),'beans',1,'can','28 oz');
+do $$
+declare result jsonb;
+begin
+ result:=search_recipe_library(p_filters=>array['pantry-ready']);
+ if (result->>'total')::int<>1 or result#>>'{items,0,name}'<>'Chai' then raise exception 'False positive stock or optional item %',result;end if;
+ result:=search_recipe_library(p_filters=>array['pantry-any']);
+ if (result->>'total')::int<>5 then raise exception 'Discovery should find even short ingredients %',result;end if;
+ if search_recipe_library(p_sources=>array['seed'],p_tab=>'saved')->>'total'<>'1' then raise exception 'Starter source depends on ownership or bookmark';end if;
+ if search_recipe_library(p_sources=>array['photo','paste','family'])->>'total'<>'3' then raise exception 'Lost import source';end if;
+ insert into pantry_items(user_id,name,qty,unit,package_size) values(auth.uid(),'beans',1,'cans','14oz');
+ if search_recipe_library(p_filters=>array['pantry-ready'])->>'total'<>'2' then raise exception 'Wrong pack comparison';end if;
+ update recipes set ingredients_json='[{"name":"milk","qty":2,"unit":"g"}]' where name='Chai';
+ if search_recipe_library(p_filters=>array['pantry-ready'])->>'total'<>'1' then raise exception 'Measurement changes not reflected';end if;
+end $$;
 rollback;

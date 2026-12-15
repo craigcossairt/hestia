@@ -14,7 +14,7 @@ export function StepDots({ total, current }: StepDotsProps) {
           className={cn(
             "h-1 rounded-full transition-all",
             i === current
-              ? "w-8 bg-accent"
+              ? "w-8 bg-action"
               : i < current
                 ? "w-2 bg-accent/50"
                 : "w-2 bg-ink-l",

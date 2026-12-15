@@ -18,7 +18,7 @@ export function LibraryTabs() {
   const active = (params.get("tab") as RecipeTab | null) ?? "all";
 
   return (
-    <div className="flex gap-1 p-1 bg-paper-2 rounded-thumb w-fit">
+    <div className="flex gap-1 p-1 bg-paper-2 rounded-thumb w-fit max-w-full flex-wrap">
       {TABS.map((t) => (
         <Link
           key={t.id}
@@ -26,7 +26,7 @@ export function LibraryTabs() {
           aria-current={active === t.id ? "page" : undefined}
           scroll={false}
           className={cn(
-            "px-4 py-1.5 rounded-thumb font-sans text-[13px] transition-colors",
+            "min-h-11 inline-flex items-center px-4 py-1.5 rounded-thumb font-sans text-sm transition-colors",
             active === t.id
               ? "bg-card text-ink shadow-[var(--shadow-1)]"
               : "text-ink-3 hover:text-ink",

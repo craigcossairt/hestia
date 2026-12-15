@@ -3,59 +3,79 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { z } from "zod";
+import { refreshTrip } from "@/lib/grocery/load-trip";
+import { reconcileChecks } from "@/lib/grocery/trip";
+import { AISLE_ORDER } from "@/lib/grocery/derive";
+import { reviewCart, confirmedItems, type Selection } from "@/lib/kroger/package-size";
 import { addToCart } from "@/lib/kroger/cart";
 import { clearUserKrogerSession } from "@/lib/kroger/oauth";
 
-export async function toggleGroceryItem(itemKey: string, nextChecked: boolean) {
-  const supabase = await createClient();
+export async function toggleGroceryItem(itemKey: string, nextChecked: boolean, from: string) {
+  return setGroceryItemsChecked([itemKey], nextChecked, from);
+}
+
+const extraSchema = z.object({
+  name: z.string().trim().min(1).max(160),
+  qty: z.number().positive().max(10000),
+  unit: z.string().trim().min(1).max(50),
+  aisle: z.enum(AISLE_ORDER),
+  trip: z.string().uuid(),
+});
+export async function addShoppingItem(input: z.infer<typeof extraSchema>) {
+  const row = extraSchema.safeParse(input);
+  if (!row.success) return { error: "Check the item, amount and unit." };
+  const db = await createClient();
   const {
     data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) redirect("/login");
-
-  const { error } = await supabase
-    .from("grocery_overrides")
-    .upsert(
-      {
-        user_id: user.id,
-        item_key: itemKey,
-        checked: nextChecked,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "user_id,item_key" },
-    );
-  if (error) return { error: "Could not save this checkoff." };
+  } = await db.auth.getUser();
+  if (!user) return { error: "Sign in to add items." };
+  const { error } = await db.from("shopping_extras").insert({ ...row.data, user_id: user.id });
+  if (error) return { error: "Couldn’t add to this trip. Refresh and try again." };
+  revalidatePath("/shop");
+  return { ok: true };
+}
+export async function removeExtra(id: string) {
+  const db = await createClient();
+  const {
+    data: { user },
+  } = await db.auth.getUser();
+  if (!user || !z.string().uuid().safeParse(id).success) return { error: "Reopen this shopping trip." };
+  const { error } = await db.from("shopping_extras").delete().eq("id", id).eq("user_id", user.id);
+  if (error) return { error: "Couldn’t remove this item." };
+  revalidatePath("/shop");
+  return { ok: true };
+}
+export async function startTrip(previous: string) {
+  const db = await createClient();
+  const { error } = await db.rpc("start_shopping_trip", { p_previous: previous });
+  if (error) return { error: "Check your current trip and try again." };
   revalidatePath("/shop");
   return { ok: true };
 }
 
-export async function clearCheckedGroceryItems() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) redirect("/login");
-  await supabase
-    .from("grocery_overrides")
-    .delete()
-    .eq("user_id", user.id)
-    .eq("checked", true);
-  revalidatePath("/shop");
-}
-
 // Bulk-toggle a list of grocery item keys. Used by the "Select all" /
 // "Clear section" affordances on /shop.
-export async function setGroceryItemsChecked(
-  itemKeys: string[],
-  nextChecked: boolean,
-) {
-  if (itemKeys.length === 0) return;
+export async function setGroceryItemsChecked(itemKeys: string[], nextChecked: boolean, from: string) {
+  if (
+    !z.array(z.string().max(500)).min(1).max(1000).safeParse(itemKeys).success ||
+    typeof nextChecked !== "boolean"
+  )
+    return { error: "Invalid list selection." };
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) redirect("/login");
-  await supabase.from("grocery_overrides").upsert(
+  const { list } = await refreshTrip(supabase, user.id, from);
+  if (
+    reconcileChecks(
+      list,
+      itemKeys.map((key) => ({ key })),
+    ).stale.length
+  )
+    return { error: "The list has changed. Refresh and review this selection." };
+  const { error } = await supabase.from("grocery_overrides").upsert(
     itemKeys.map((k) => ({
       user_id: user.id,
       item_key: k,
@@ -64,7 +84,9 @@ export async function setGroceryItemsChecked(
     })),
     { onConflict: "user_id,item_key" },
   );
+  if (error) return { error: "Couldn’t update this selection." };
   revalidatePath("/shop");
+  return { ok: true };
 }
 
 // Log a single grocery trip's total. Stored in cents to avoid float drift.
@@ -94,92 +116,51 @@ export async function logGroceryPurchase(payload: {
   return { ok: true };
 }
 
-// Per-item payload for sendToKrogerCart. Carries the recipe quantity
-// + unit so we can ask for the right number of packages — "2 cups
-// flour" should add 1 small bag of flour, "20 cups flour" should add
-// several. Computed by /shop's page.tsx from the merged grocery list.
-export interface CartLine {
-  name: string;
-  qty: number;
-  unit: string;
-}
+const selectedSchema = z
+  .array(
+    z.object({
+      key: z.string().max(500),
+      upc: z.string().regex(/^\d{8,14}$/),
+      quantity: z.number().int().min(1).max(99),
+      checked: z.boolean(),
+      description: z.string().max(800),
+      size: z.string().max(150).nullable(),
+      price: z.number().int().nonnegative().nullable(),
+    }),
+  )
+  .min(1)
+  .max(250);
 
-// Send the user's current grocery list to their Kroger cart. Pulls
-// product UPCs from kroger_price_cache (populated by /shop's price
-// fetch) and PUTs them via lib/kroger/cart.ts. The line's recipe qty
-// + unit drives how many packages we ask Kroger to add (computed via
-// lib/kroger/package-size.ts).
-//
-// Returns:
-//   { ok: true, added: N }                        — items in cart
-//   { needsAuth: true }                           — start OAuth flow
-//   { error: "..." }                              — anything else
-export async function sendToKrogerCart(lines: CartLine[]) {
+export async function sendToKrogerCart(selected: Selection[], from: string, expectedStore: string) {
+  const parsed = selectedSchema.safeParse(selected);
+  if (!parsed.success) return { error: "Check the selected products and package counts." };
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) redirect("/login");
-
-  if (lines.length === 0) {
-    return { error: "Nothing to send." };
-  }
-
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("preferred_kroger_location_id")
-    .eq("id", user.id)
-    .maybeSingle();
-  const locationId = (profile as { preferred_kroger_location_id?: string | null } | null)
-    ?.preferred_kroger_location_id;
-  if (!locationId) {
-    return { error: "Pick a Kroger store on /me first." };
-  }
-
-  // Pull cached UPCs + size_text for each item. Anything we don't
-  // have a cached match for at this store has no UPC to send.
-  const queries = [...new Set(lines.map((l) => l.name.trim().toLowerCase()))];
-  const { data: cacheRows } = await supabase
-    .from("kroger_price_cache")
-    .select("query, product_id, description, size_text")
-    .eq("location_id", locationId)
-    .in("query", queries);
-  type CacheRow = {
-    query: string;
-    product_id: string | null;
-    description: string | null;
-    size_text: string | null;
-  };
-  const matchByQuery = new Map<string, CacheRow>();
-  for (const row of cacheRows ?? []) {
-    matchByQuery.set(row.query as string, row as CacheRow);
-  }
-
-  // Compute the right cart quantity per line. computeUnitsNeeded()
-  // divides the recipe gram weight by the package gram weight; falls
-  // back to 1 if either side is unparseable.
-  const { computeUnitsNeeded } = await import("@/lib/kroger/package-size");
-  const items = lines
-    .map((line) => {
-      const match = matchByQuery.get(line.name.trim().toLowerCase());
-      if (!match?.product_id) return null;
-      const quantity = computeUnitsNeeded({
-        recipeName: line.name,
-        recipeQty: line.qty,
-        recipeUnit: line.unit,
-        packageSizeText: match.size_text,
-        productName: match.description,
-      });
-      return { upc: match.product_id, quantity };
-    })
-    .filter((x): x is { upc: string; quantity: number } => x !== null);
-
-  if (items.length === 0) {
+  const { list, store } = await refreshTrip(supabase, user.id, from);
+  if (!store || store !== expectedStore) return { error: "The store changed. Refresh before sending." };
+  const keys = new Set(parsed.data.map((item) => item.key));
+  const needed = list.sections.flatMap((s) =>
+    s.items.filter((i) => keys.has(i.key)).map((i) => ({ ...i, checked: list.checked.has(i.key) })),
+  );
+  if (needed.length !== selected.length) return { error: "Your shopping list changed. Reopen the preview." };
+  // Refresh against the selected store. The catalog can change while the
+  // preview is open, and a deployment can have a read-only price cache.
+  const { lookupPricesForList } = await import("@/lib/kroger/products");
+  const fresh = await lookupPricesForList({
+    supabase,
+    locationId: store,
+    queries: needed.map((i) => i.name),
+    bypassCache: true,
+  });
+  const items = confirmedItems(reviewCart(needed, Object.fromEntries(fresh)), parsed.data);
+  if (!items?.length)
     return {
       error:
-        "None of these items had a Kroger product match. Reload /shop to refresh prices, then try again.",
+        "Couldn’t confirm the same products, prices and quantities. Refresh prices and review your selection.",
     };
-  }
 
   const result = await addToCart({
     supabase,
@@ -189,7 +170,7 @@ export async function sendToKrogerCart(lines: CartLine[]) {
 
   if (result.ok) {
     revalidatePath("/shop");
-    return { ok: true, added: result.added ?? items.length, total: lines.length };
+    return { ok: true, added: result.added ?? items.length, total: items.length };
   }
   if (result.reason === "no-token" || result.reason === "auth") {
     // Reset any half-stale session so next attempt starts cleanly.
@@ -207,11 +188,7 @@ export async function removeGroceryPurchase(id: string) {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) redirect("/login");
-  const { error } = await supabase
-    .from("grocery_purchases")
-    .delete()
-    .eq("id", id)
-    .eq("user_id", user.id);
+  const { error } = await supabase.from("grocery_purchases").delete().eq("id", id).eq("user_id", user.id);
   if (error) return { error: error.message };
   revalidatePath("/shop");
   revalidatePath("/stats");
@@ -223,14 +200,26 @@ export async function getGroceryPrices(names: string[], bypassCache = false) {
     return { error: "The list is too large to price." };
   }
   const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
   if (!user) return { error: "Sign in to load prices." };
-  const { data: profile, error } = await supabase.from("profiles")
-    .select("preferred_kroger_location_id").eq("id", user.id).maybeSingle();
+  const { data: profile, error } = await supabase
+    .from("profiles")
+    .select("preferred_kroger_location_id")
+    .eq("id", user.id)
+    .maybeSingle();
   if (error || !profile?.preferred_kroger_location_id) return { error: "Choose a store in your profile." };
   try {
     const { lookupPricesForList } = await import("@/lib/kroger/products");
-    const prices = await lookupPricesForList({ supabase, locationId: profile.preferred_kroger_location_id, queries: names, bypassCache });
+    const prices = await lookupPricesForList({
+      supabase,
+      locationId: profile.preferred_kroger_location_id,
+      queries: names,
+      bypassCache,
+    });
     return { prices: Object.fromEntries(prices) };
-  } catch { return { error: "Prices are unavailable. Your shopping list is ready to use." }; }
+  } catch {
+    return { error: "Prices are unavailable. Your shopping list is ready to use." };
+  }
 }

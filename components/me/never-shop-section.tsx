@@ -7,6 +7,7 @@ import { updateNeverShopItems } from "@/app/(app)/me/actions";
 
 interface NeverShopSectionProps {
   initial: string[];
+  staples?: boolean;
 }
 
 // Simple chip list of ingredient names that /shop should always
@@ -14,30 +15,40 @@ interface NeverShopSectionProps {
 // supply of — water (fridge dispenser), ice, herbs from a garden,
 // etc. Names match against the canonicalised grocery name in
 // lib/grocery/derive.ts so plurals + casing don't matter.
-export function NeverShopSection({ initial }: NeverShopSectionProps) {
+export function NeverShopSection({ initial, staples = false }: NeverShopSectionProps) {
   const [items, setItems] = useState<string[]>(initial);
   const [draft, setDraft] = useState("");
   const [pending, start] = useTransition();
   const [status, setStatus] = useState<string | null>(null);
 
   function persist(next: string[]) {
-    setItems(next);
     setStatus(null);
     start(async () => {
-      const r = await updateNeverShopItems(next);
-      if (r?.error) setStatus(`Error: ${r.error}`);
-      else if (r?.items) setItems(r.items); // server may have de-duped
+      try {
+        const r = await updateNeverShopItems(next, staples);
+        if (r?.error) setStatus(`Error: ${r.error}`);
+        else if (r?.items) setItems(r.items);
+      } catch {
+        setStatus("Error saving. Try again.");
+      }
     });
   }
 
   function add() {
     const trimmed = draft.trim().toLowerCase();
     if (!trimmed) return;
+    if (
+      new Set([...items, ...trimmed.split(",")]).size > 50 ||
+      trimmed.split(",").some((v) => v.trim().length > 59)
+    ) {
+      setStatus("Error saving. Use up to 50 names of 59 characters each.");
+      return;
+    }
     if (items.includes(trimmed)) {
       setDraft("");
       return;
     }
-    persist([...items, trimmed]);
+    persist([...items, ...trimmed.split(",")]);
     setDraft("");
   }
 
@@ -48,20 +59,17 @@ export function NeverShopSection({ initial }: NeverShopSectionProps) {
   return (
     <Card className="p-6 flex flex-col gap-4">
       <div className="flex items-center justify-between">
-        <Label accent>never add to shopping list</Label>
+        <Label accent>{staples ? "usually stocked" : "never add to shopping list"}</Label>
         {status ? (
-          <Body
-            size="xs"
-            className={status.startsWith("Error") ? "text-danger" : "text-success"}
-          >
+          <Body size="xs" className={status.startsWith("Error") ? "text-danger" : "text-success"}>
             {status}
           </Body>
         ) : null}
       </div>
       <Body size="xs" dim>
-        Items you have an effectively-infinite supply of and never need to
-        buy — fridge water, ice, garden herbs. Hestia drops them from /shop
-        no matter what a recipe calls for.
+        {staples
+          ? "Assume you have these ingredients when there’s no inventory record. A measured shortage still goes on your list."
+          : "Always omit these from automatic purchases, even when inventory is low. You’ll see them listed under omitted items in Shop."}
       </Body>
 
       <div className="flex flex-wrap gap-2">
@@ -84,7 +92,7 @@ export function NeverShopSection({ initial }: NeverShopSectionProps) {
           ))
         ) : (
           <Body size="xs" dim>
-            Nothing excluded yet.
+            {staples ? "No staples yet." : "Nothing excluded yet."}
           </Body>
         )}
       </div>
@@ -100,8 +108,9 @@ export function NeverShopSection({ initial }: NeverShopSectionProps) {
               add();
             }
           }}
-          placeholder="e.g. water, ice, salt"
-          className="flex-1 px-3 py-2 rounded-thumb border border-ink-l bg-card text-ink font-sans text-[13px] outline-none focus:border-accent"
+          aria-label={staples ? "Usual staples" : "Excluded items"}
+          placeholder={staples ? "e.g. salt, pepper" : "e.g. water, ice"}
+          className="flex-1 min-w-0 px-3 py-2 rounded-thumb border border-ink-l bg-card text-ink font-sans text-[13px] outline-none focus:border-accent"
         />
         <button
           type="button"

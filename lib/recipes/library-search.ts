@@ -1,6 +1,6 @@
-export const ATTR_FILTERS = ["under-30min", "high-protein", "vegetarian", "pantry-ready"] as const;
+export const ATTR_FILTERS = ["under-30min", "high-protein", "vegetarian", "pantry-ready","pantry-any","tried","untried"] as const;
 export const MEAL_TYPES = ["breakfast", "lunch", "dinner", "dessert", "snack", "beverage"] as const;
-export const SOURCES = ["ai", "url", "manual", "seed"] as const;
+export const SOURCES = ["ai", "url", "manual", "seed","family","photo","paste","import"] as const;
 export type LibrarySearch = ReturnType<typeof parseLibrarySearch>;
 
 export function parseLibrarySearch(params: Record<string, string | string[] | undefined>) {

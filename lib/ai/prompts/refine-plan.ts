@@ -51,9 +51,7 @@ const AdditionSchema = z
   })
   .refine(
     (a) =>
-      !!a.recipe ||
-      typeof a.is_leftover_of_existing_entry_id === "string" ||
-      typeof a.is_leftover_of_add_index === "number",
+      [a.recipe,a.is_leftover_of_existing_entry_id,a.is_leftover_of_add_index].filter(v=>v!==undefined).length===1,
     {
       message:
         "Each addition must have either a recipe or a leftover reference.",

@@ -61,7 +61,7 @@ export const PlanWeekSchema = z.object({
             ),
         })
         .refine(
-          (m) => !!m.recipe || typeof m.is_leftover_of_index === "number",
+          (m) => !!m.recipe !== (typeof m.is_leftover_of_index === "number"),
           {
             message:
               "Each meal must have either a recipe or is_leftover_of_index.",
@@ -135,6 +135,7 @@ Slots to fill on each day: ${slotsLabel}.
 Already-filled slots to SKIP (do NOT regenerate these): ${filledList}.
 
 Output rules:
+- Use only the listed days and requested slots. If dinner is the only requested slot, do not add breakfast, lunch or extras.
 - One entry per (date, slot) pair you generate. ${args.week_dates.length * args.slots.length - args.existing.length} entries total at most.
 - Each entry: { date, slot, recipe } where the recipe is a full Recipe object.
 - Each recipe MUST include exactly one meal-type tag matching its slot

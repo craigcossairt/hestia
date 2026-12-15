@@ -38,7 +38,7 @@ export function validatePublicUrl(input: string): URL {
 export async function safeFetchUrl(input: string, options: {
   method?: "GET" | "HEAD"; timeoutMs?: number; maxBytes?: number;
   contentTypes?: string[]; headers?: Record<string, string>;
-} = {}): Promise<{ ok: boolean; status: number; headers: Headers; url: string; text: () => Promise<string> }> {
+} = {}): Promise<{ ok: boolean; status: number; headers: Headers; url: string; bytes: () => Buffer; text: () => Promise<string> }> {
   const deadline = Date.now() + (options.timeoutMs ?? 10_000);
   const maxBytes = options.maxBytes ?? 2_000_000;
   let current = input;
@@ -89,7 +89,7 @@ export async function safeFetchUrl(input: string, options: {
       if (!location || redirect === 4) throw new Error("Too many recipe URL redirects.");
       current = new URL(location, url).toString(); continue;
     }
-    return { ok: result.status >= 200 && result.status < 300, status: result.status, headers: result.headers, url: url.toString(), text: async () => result.body.toString("utf8") };
+    return { ok: result.status >= 200 && result.status < 300, status: result.status, headers: result.headers, url: url.toString(), bytes:()=>result.body, text: async () => result.body.toString("utf8") };
   }
   throw new Error("Too many recipe URL redirects.");
 }

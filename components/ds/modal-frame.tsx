@@ -1,5 +1,6 @@
 "use client";
 
+import {openingDialog} from "@/lib/diagnostics";
 import { useEffect, useId, useRef } from "react";
 
 let modalCount = 0;
@@ -35,6 +36,7 @@ export function ModalFrame({ open, onClose, children, className, title }: {
       document.body.style.overflow = "hidden";
     }
     dialog.showModal();
+    openingDialog();
     return () => {
       observer.disconnect();
       dialog.close();

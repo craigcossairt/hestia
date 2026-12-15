@@ -2,6 +2,7 @@
 // US units, realistic macros. Inserted as user-owned when the user clicks
 // "load starter library" on an empty /recipes page.
 
+import { starterFlow } from "./starter-flows";
 import type { Ingredient, Step } from "@/lib/types/database";
 
 export interface SeedRecipe {
@@ -17,7 +18,7 @@ export interface SeedRecipe {
   steps_json: Step[];
 }
 
-export const SEED_RECIPES: SeedRecipe[] = [
+const STARTERS: SeedRecipe[] = [
   {
     name: "Greek yogurt parfait with walnuts",
     photo_url: null,
@@ -55,7 +56,7 @@ export const SEED_RECIPES: SeedRecipe[] = [
       { name: "feta cheese", qty: 2, unit: "tbsp", aisle: "dairy", optional: true },
       { name: "whole grain bread", qty: 2, unit: "each", aisle: "bakery" },
       { name: "olive oil", qty: 1, unit: "tsp", aisle: "pantry" },
-      { name: "salt", qty: 1, unit: "tsp", aisle: "spices" },
+      { name: "salt", qty: 1, unit: "pinch", aisle: "spices" },
     ],
     steps_json: [
       { text: "Heat olive oil in a non-stick pan over medium heat." },
@@ -156,6 +157,9 @@ export const SEED_RECIPES: SeedRecipe[] = [
       { name: "tahini", qty: 1, unit: "tbsp", aisle: "pantry" },
       { name: "lemon", qty: 0.5, unit: "each", aisle: "produce" },
       { name: "olive oil", qty: 1, unit: "tbsp", aisle: "pantry" },
+      { name: "water", qty: 1, unit: "cup", aisle: "pantry" },
+      { name: "salt", qty: 1, unit: "pinch", aisle: "spices" },
+      { name: "water", qty: 1, unit: "tbsp", aisle: "pantry" },
     ],
     steps_json: [
       { text: "Rinse and cook quinoa in 1 cup water for 15 minutes.", timer_sec: 900 },
@@ -179,7 +183,7 @@ export const SEED_RECIPES: SeedRecipe[] = [
       { name: "broccoli florets", qty: 2, unit: "cup", aisle: "produce" },
       { name: "olive oil", qty: 1.5, unit: "tbsp", aisle: "pantry" },
       { name: "lemon", qty: 0.5, unit: "each", aisle: "produce" },
-      { name: "garlic", qty: 2, unit: "each", aisle: "produce" },
+      { name: "garlic", qty: 2, unit: "clove", aisle: "produce" },
       { name: "salt", qty: 0.75, unit: "tsp", aisle: "spices" },
       { name: "black pepper", qty: 0.25, unit: "tsp", aisle: "spices" },
     ],
@@ -205,7 +209,7 @@ export const SEED_RECIPES: SeedRecipe[] = [
       { name: "brown rice", qty: 0.5, unit: "cup", aisle: "pantry" },
       { name: "snap peas", qty: 1, unit: "cup", aisle: "produce" },
       { name: "red bell pepper", qty: 1, unit: "each", aisle: "produce" },
-      { name: "garlic", qty: 2, unit: "each", aisle: "produce" },
+      { name: "garlic", qty: 2, unit: "clove", aisle: "produce" },
       { name: "ginger", qty: 1, unit: "tbsp", aisle: "produce" },
       { name: "soy sauce", qty: 2, unit: "tbsp", aisle: "pantry" },
       { name: "sesame oil", qty: 1, unit: "tbsp", aisle: "pantry" },
@@ -240,6 +244,7 @@ export const SEED_RECIPES: SeedRecipe[] = [
       { name: "cumin", qty: 1, unit: "tsp", aisle: "spices" },
       { name: "paprika", qty: 0.5, unit: "tsp", aisle: "spices" },
       { name: "salt", qty: 0.5, unit: "tsp", aisle: "spices" },
+      { name: "water", qty: 2, unit: "tbsp", aisle: "pantry" },
     ],
     steps_json: [
       { text: "Drain beans, then warm in a pan with cumin, paprika, salt, and 2 tbsp water." },
@@ -261,7 +266,7 @@ export const SEED_RECIPES: SeedRecipe[] = [
     ingredients_json: [
       { name: "spaghetti", qty: 3, unit: "oz", aisle: "pantry" },
       { name: "shrimp", qty: 6, unit: "oz", aisle: "protein" },
-      { name: "garlic", qty: 4, unit: "each", aisle: "produce" },
+      { name: "garlic", qty: 4, unit: "clove", aisle: "produce" },
       { name: "olive oil", qty: 2, unit: "tbsp", aisle: "pantry" },
       { name: "red pepper flakes", qty: 0.5, unit: "tsp", aisle: "spices" },
       { name: "lemon", qty: 0.5, unit: "each", aisle: "produce" },
@@ -269,7 +274,7 @@ export const SEED_RECIPES: SeedRecipe[] = [
       { name: "salt", qty: 0.75, unit: "tsp", aisle: "spices" },
     ],
     steps_json: [
-      { text: "Boil salted water. Cook spaghetti per package.", timer_sec: 540 },
+      { text: "Boil salted water. Cook spaghetti per package." },
       { text: "Reserve 1/2 cup pasta water before draining." },
       { text: "Heat olive oil in a pan, add sliced garlic and red pepper flakes." },
       { text: "When garlic is golden, add shrimp. Cook 2 minutes per side until pink." },
@@ -290,7 +295,7 @@ export const SEED_RECIPES: SeedRecipe[] = [
       { name: "kidney beans", qty: 1, unit: "can", aisle: "pantry" },
       { name: "diced tomatoes", qty: 1, unit: "can", aisle: "pantry" },
       { name: "onion", qty: 1, unit: "each", aisle: "produce" },
-      { name: "garlic", qty: 3, unit: "each", aisle: "produce" },
+      { name: "garlic", qty: 3, unit: "clove", aisle: "produce" },
       { name: "chili powder", qty: 2, unit: "tbsp", aisle: "spices" },
       { name: "cumin", qty: 1, unit: "tbsp", aisle: "spices" },
       { name: "olive oil", qty: 1, unit: "tbsp", aisle: "pantry" },
@@ -302,7 +307,7 @@ export const SEED_RECIPES: SeedRecipe[] = [
       { text: "Stir in chili powder, cumin, and salt." },
       { text: "Add tomatoes (with juice) and drained beans." },
       { text: "Simmer uncovered 25 minutes, stirring occasionally.", timer_sec: 1500 },
-      { text: "Taste, adjust salt. Serves 4 — keeps 4 days in fridge." },
+      { text: "Taste and adjust the seasoning." },
     ],
   },
   {
@@ -324,7 +329,7 @@ export const SEED_RECIPES: SeedRecipe[] = [
       { name: "olive oil", qty: 1.5, unit: "tbsp", aisle: "pantry" },
       { name: "lemon", qty: 0.5, unit: "each", aisle: "produce" },
       { name: "oregano", qty: 1, unit: "tsp", aisle: "spices" },
-      { name: "garlic", qty: 2, unit: "each", aisle: "produce" },
+      { name: "garlic", qty: 2, unit: "clove", aisle: "produce" },
       { name: "salt", qty: 0.75, unit: "tsp", aisle: "spices" },
     ],
     steps_json: [
@@ -336,3 +341,9 @@ export const SEED_RECIPES: SeedRecipe[] = [
     ],
   },
 ];
+
+export const SEED_RECIPES = STARTERS.map(recipe => ({
+  ...recipe, ...starterFlow(recipe.name, recipe.ingredients_json, recipe.steps_json),
+  servings: recipe.name === "Turkey chili" ? 4 : 1,
+  origin: "seed" as const, yield_confirmed: true, nutrition_source: "estimated" as const,
+}));

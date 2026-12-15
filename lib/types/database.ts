@@ -7,15 +7,10 @@ export type Activity = "sedentary" | "light" | "moderate" | "active" | "very_act
 export type Goal = "lose" | "maintain" | "build" | "energy";
 export type PantryLocation = "pantry" | "fridge" | "freezer" | "spices";
 export type PantrySource = "manual" | "scan" | "receipt" | "bulk";
-export type Slot =
-  | "breakfast"
-  | "lunch"
-  | "dinner"
-  | "dessert"
-  | "snack"
-  | "beverage";
+export type Slot = "breakfast" | "lunch" | "dinner" | "dessert" | "snack" | "beverage";
 export type PlanStatus = "planned" | "logged" | "skipped";
-export type AccentPreset = "charcoal" | "terracotta" | "forest" | "ink";
+export type ThemeMode = "light" | "dark" | "system";
+export type AccentPreset = "dusk" | "charcoal" | "terracotta" | "forest" | "ink";
 
 export interface Profile {
   id: string;
@@ -33,13 +28,23 @@ export interface Profile {
   dietary_restrictions: string[];
   schedule_json: Record<string, unknown>;
   accent_preset: AccentPreset;
-  dark_mode: boolean;
+  theme_mode: ThemeMode;
+  pin_inventory: boolean;
   onboarded_at: string | null;
   created_at: string;
   updated_at: string;
 }
 
+export type RecipeOrigin = "manual" | "family" | "paste" | "photo" | "url" | "ai" | "seed" | "import";
+export type NutritionSource = "unknown" | "source" | "estimated" | "verified";
+
 export interface Ingredient {
+  id?: string;
+  raw?: string;
+  amount_kind?: "exact" | "range" | "to taste" | "as needed" | "unknown";
+  qty_max?: number;
+  package_size?: string;
+  section?: string;
   name: string;
   qty: number;
   unit: string;
@@ -48,11 +53,23 @@ export interface Ingredient {
 }
 
 export interface Step {
+  id?: string;
+  section?: string;
+  timer_note?: string;
   text: string;
   timer_sec?: number;
 }
 
 export interface Recipe {
+  revision: string;
+  flow_json: import("@/lib/recipes/flow").Flow | null;
+  origin: RecipeOrigin;
+  source_text: string | null;
+  recipe_notes: string | null;
+  yield_confirmed: boolean;
+  nutrition_source: NutritionSource | null;
+  tips_json?: string[];
+  family_notes_json?: { member_name: string; notes: string }[];
   id: string;
   owner_id: string | null;
   name: string;
@@ -94,6 +111,9 @@ export interface MealPlanEntry {
   recipe_id: string | null;
   status: PlanStatus;
   is_leftover_of: string | null;
+  batch_servings?: number | null;
+  portions_today?: number | null;
+  cook_label?: string | null;
   servings_used: number;
   created_at: string;
 }

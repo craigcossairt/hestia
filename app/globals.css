@@ -3,91 +3,88 @@
 /* ─── Hestia design tokens ──────────────────────────────────────────── */
 
 @theme {
-  --color-paper: #f6f3ec;
-  --color-paper-2: #efeae0;
-  --color-paper-3: #e6e0d4;
-  --color-card: #fffdf7;
+  --color-paper: #fff8f2;
+  --color-paper-2: #f6ede7;
+  --color-paper-3: #f0dfd6;
+  --color-card: #fffdfb;
+  --color-ink: #242226;
+  --color-ink-2: #423a40;
+  --color-ink-3: #6c5d60;
+  --color-ink-l: #e2d2cc;
 
-  --color-ink: #1a1815;
-  --color-ink-2: #3a362e;
-  --color-ink-3: #7a7468;
-  --color-ink-l: #d9d2c1;
-
-  --color-accent: #1a1a1a;
-  --color-accent-tint: rgba(26, 26, 26, 0.06);
-
-  --color-warm: #c75d36;
-  --color-success: #3f6212;
-  --color-warn: #b45309;
-  --color-danger: #b91c1c;
-
+  /* Dusk uses the same peach action and coral progress fills in both modes.
+     Ink is independent, so text on an accent never inherits paper colour. */
+  --color-peach: #ffcea2;
+  --color-coral: #ffb4aa;
+  --color-plum: #242226;
+  --color-action: var(--color-peach);
+  --color-action-ink: var(--color-plum);
+  --color-accent: #793c1b;
+  --color-accent-tint: #ffead7;
+  --color-warm: #922d32;
+  --color-success: #395f34;
+  --color-warn: #8d440b;
+  --color-danger: #aa2734;
   --font-display: var(--font-fraunces), "Times New Roman", serif;
   --font-sans: var(--font-inter), -apple-system, system-ui, sans-serif;
   --font-mono: var(--font-jetbrains-mono), ui-monospace, "SF Mono", monospace;
 
-  --radius-card: 14px;
-  --radius-thumb: 8px;
+  --radius-card: 16px;
+  --radius-thumb: 12px;
   --radius-hero: 22px;
 
   --shadow-1: 0 1px 2px rgba(60, 50, 30, 0.05);
   --shadow-2: 0 6px 24px rgba(60, 50, 30, 0.08);
 }
 
-/* ─── Accent presets (set via data-accent on <html>) ───────────────── */
-
-:root[data-accent="terracotta"] {
-  --color-accent: #b54a25;
-  --color-accent-tint: rgba(181, 74, 37, 0.08);
-}
-:root[data-accent="forest"] {
-  --color-accent: #3f6212;
-  --color-accent-tint: rgba(63, 98, 18, 0.08);
-}
-:root[data-accent="ink"] {
-  --color-accent: #1e3a8a;
-  --color-accent-tint: rgba(30, 58, 138, 0.08);
-}
-
-/* ─── Dark mode ─────────────────────────────────────────────────────── */
-
-@custom-variant dark (&:where(.dark, .dark *));
-
-:root.dark {
-  --color-paper: #1a1814;
-  --color-paper-2: #23201b;
-  --color-paper-3: #2c2924;
-  --color-card: #23201b;
-  --color-ink: #f6f3ec;
-  --color-ink-2: #c9c4b8;
-  --color-ink-3: #8a857a;
-  --color-ink-l: #3a362e;
-  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --shadow-2: 0 4px 16px rgba(0, 0, 0, 0.5);
-  /* Default charcoal accent inverts to paper in dark mode so it sits as the
-     bright element against the dark surface — same visual weight as in light. */
-  --color-accent: #f6f3ec;
-  --color-accent-tint: rgba(246, 243, 236, 0.10);
-  color-scheme: dark;
-}
-
-/* Lift the colored accent presets in dark mode so they keep enough contrast
-   against the dark paper surface. Source colors are dark-saturated for light
-   backgrounds; we shift to lighter, slightly less saturated tones. */
-:root.dark[data-accent="terracotta"] {
-  --color-accent: #e08163;
-  --color-accent-tint: rgba(224, 129, 99, 0.14);
-}
-:root.dark[data-accent="forest"] {
-  --color-accent: #a3d169;
-  --color-accent-tint: rgba(163, 209, 105, 0.14);
-}
-:root.dark[data-accent="ink"] {
-  --color-accent: #8aa9f0;
-  --color-accent-tint: rgba(138, 169, 240, 0.14);
-}
-
+/* Let CSS choose the system theme before first paint, including on a
+   device that changes its preference while the app is open. */
 :root {
   color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+  }
+}
+:root {
+  --color-paper: light-dark(#fff8f2, #242226);
+  --color-paper-2: light-dark(#f6ede7, #2c292e);
+  --color-paper-3: light-dark(#f0dfd6, #3d383f);
+  --color-card: light-dark(#fffdfb, #333035);
+  --color-ink: light-dark(#242226, #faf3e5);
+  --color-ink-2: light-dark(#423a40, #e9dfd8);
+  --color-ink-3: light-dark(#6c5d60, #d0c6bb);
+  --color-ink-l: light-dark(#e2d2cc, #59545a);
+  --color-accent: light-dark(#793c1b, #ffcea2);
+  --color-accent-tint: light-dark(#ffead7, #48382e);
+  --color-warm: light-dark(#922d32, #ffb4aa);
+  --color-success: light-dark(#395f34, #c2dfa9);
+  --color-warn: light-dark(#8d440b, #ffd193);
+  --color-danger: light-dark(#aa2734, #ffb2b4);
+}
+:root[data-accent="charcoal"] {
+  --color-action: #45414a;
+  --color-accent: light-dark(#45414a, #e0dbe7);
+}
+:root[data-accent="terracotta"] {
+  --color-action: #b54a25;
+  --color-accent: light-dark(#983816, #ffb296);
+}
+:root[data-accent="forest"] {
+  --color-action: #395933;
+  --color-accent: light-dark(#395933, #c6e3aa);
+}
+:root[data-accent="ink"] {
+  --color-action: #1e3a8a;
+  --color-accent: light-dark(#1e3a8a, #afc6ff);
+}
+:root[data-accent]:not([data-accent="dusk"]) {
+  --color-action-ink: #fffdfb;
+  --color-accent-tint: color-mix(in srgb, var(--color-accent) 10%, transparent);
 }
 
 /* ─── Base ──────────────────────────────────────────────────────────── */
@@ -108,23 +105,159 @@ body {
 /* numerics: tabular by default when used with .mono */
 .mono,
 [data-mono] {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
 }
 
-/* ─── Native form controls in dark mode ──────────────────────────────
-   The OS-rendered popups for <select>, <input type="time">, etc. only
-   honor color-scheme when it's set on the element itself (a parent
-   color-scheme on :root is unreliable across browsers, especially when
-   the form control has an explicit background). Force dark explicitly. */
-.dark select,
-.dark input[type="time"],
-.dark input[type="date"],
-.dark input[type="datetime-local"],
-.dark input[type="number"],
-.dark input[type="text"],
-.dark input[type="email"],
-.dark input[type="search"],
-.dark textarea {
-  color-scheme: dark;
+@layer base {
+  :where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 3px;
+  }
+  :where(input[type="checkbox"], input[type="radio"]) {
+    accent-color: var(--color-accent);
+  }
+  :where(button, summary, label:has(input[type="checkbox"])) {
+    touch-action: manipulation;
+  }
+  @media (max-width: 767px) {
+    html {
+      scroll-padding-bottom: calc(6rem + env(safe-area-inset-bottom));
+    }
+    .app-shell > main {
+      padding-bottom: calc(6rem + env(safe-area-inset-bottom));
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      transition-duration: 0s !important;
+      animation-duration: 0.001ms !important;
+      animation-iteration-count: 1 !important;
+    }
+  }
+}
+
+.cookbook {
+  font: 410 1.18rem/1.6 var(--font-display);
+  letter-spacing: -0.01em;
+  text-wrap: pretty;
+}
+.kitchen-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  font-size: 0.94rem;
+  font-weight: 600;
+  padding: 0.6rem 0.95rem;
+  min-height: 46px;
+  border-radius: var(--radius-thumb);
+  border: 1px solid var(--color-ink-l);
+}
+.kitchen-action:hover {
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+.kitchen-action:disabled {
+  opacity: 0.55;
+}
+.kitchen-primary {
+  background: var(--color-action);
+  color: var(--color-action-ink);
+  border-color: color-mix(in srgb, var(--color-action-ink) 18%, transparent);
+}
+.kitchen-field {
+  border: 1px solid var(--color-ink-l);
+  min-height: 44px;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-thumb);
+  background: var(--color-card);
+  color: var(--color-ink);
+  font-size: 1rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.tool-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.tool-button:hover,
+.tool-button[aria-pressed="true"],
+.kitchen .kitchen-action[aria-pressed="true"] {
+  background: var(--color-accent-tint);
+  color: var(--color-accent);
+}
+:where(button):not(:disabled) {
+  cursor: pointer;
+}
+
+.food-cover {
+  background: light-dark(#f8e9db, #382e2b);
+  color: light-dark(#723413, #ffe2c7);
+}
+.food-cover[data-illustration="pot"] {
+  background: light-dark(#f2e7e3, #382b32);
+  color: var(--color-warm);
+}
+.food-cover[data-illustration="bowl"] {
+  background: light-dark(#e7ebde, #29352d);
+  color: var(--color-success);
+}
+.food-cover[data-illustration="citrus"] {
+  background: light-dark(#f8ebcd, #40361f);
+  color: light-dark(#754113, #ffdea1);
+}
+.food-cover svg {
+  fill: light-dark(
+    color-mix(in srgb, var(--color-action) 53%, var(--color-paper)),
+    color-mix(in srgb, var(--color-action) 25%, var(--color-paper))
+  );
+}
+
+.library-tools {
+  container: library / inline-size;
+}
+.cart-preview {
+  container: cart / inline-size;
+}
+@container library (width < 16rem) {
+  .recipe-search {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .recipe-search input {
+    padding-inline: 12px 92px;
+  }
+  .recipe-search .search-icon {
+    display: none;
+  }
+  .recipe-search button[aria-label] {
+    height: 44px;
+    width: 44px;
+  }
+  .recipe-search input:placeholder-shown {
+    padding-right: 48px;
+  }
+}
+@container cart (width < 15rem) {
+  .cart-line {
+    flex-direction: column;
+    align-items: start;
+  }
+  .cart-line > label {
+    width: 100%;
+  }
+  .cart-line > label:last-child:not(:first-child) {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 12px;
+    align-items: center;
+  }
 }

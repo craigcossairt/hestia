@@ -1,20 +1,10 @@
-// Per-user daily AI quota guard. Wrap the start of any AI route with
-// `await assertAiQuota(supabase, user.id)` and the request will get a
-// friendly 429 once the user has burned through their daily allowance.
-//
-// Default cap: 100 calls/user/day. Override with AI_DAILY_LIMIT_PER_USER.
-// The counter resets at midnight UTC (the SQL function uses
-// current_date, which is server-time-zone-aware — Supabase defaults to
-// UTC unless changed).
-//
-// Rationale: a single curious friend hitting "generate plan" 50 times
-// = ~$15 on the host's xAI bill in a day. The cap is set high enough
-// that real use is never inconvenienced (most days I personally use
-// ~10 AI calls).
-
 import { NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
+import { hasAIProvider } from "./configured";
+
+// Count AI requests per user and database day. Individual requests can
+// involve multiple model calls, searches and photo lookups.
 const DEFAULT_DAILY_LIMIT = 100;
 
 function getDailyLimit(): number {
@@ -39,11 +29,22 @@ export interface QuotaResult {
 // AI work / DB writes.
 //
 // A failed quota read pauses paid AI work while the rest of the app remains usable.
-export async function checkAiQuota(
-  supabase: SupabaseClient,
-  userId: string,
-): Promise<QuotaResult> {
+export async function checkAiQuota(supabase: SupabaseClient, userId: string): Promise<QuotaResult> {
   const limit = getDailyLimit();
+  if (!hasAIProvider()) {
+    return {
+      ok: false,
+      used: 0,
+      limit,
+      response: NextResponse.json(
+        {
+          error:
+            "AI isn’t set up for this household. You can still add recipes by hand, plan meals and cook.",
+        },
+        { status: 503 },
+      ),
+    };
+  }
   let used: number;
   try {
     const { data, error } = await supabase.rpc("increment_daily_ai_usage", {
@@ -54,7 +55,15 @@ export async function checkAiQuota(
     used = data;
   } catch (err) {
     console.warn("ai-quota: increment failed", err);
-    return { ok: false, used: 0, limit, response: NextResponse.json({ error: "AI is temporarily unavailable. Your saved meals are still available; try again shortly." }, { status: 503 }) };
+    return {
+      ok: false,
+      used: 0,
+      limit,
+      response: NextResponse.json(
+        { error: "AI is temporarily unavailable. Your saved meals are still available. Try again shortly." },
+        { status: 503 },
+      ),
+    };
   }
 
   if (used > limit) {

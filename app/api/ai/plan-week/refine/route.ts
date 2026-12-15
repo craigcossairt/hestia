@@ -1,3 +1,4 @@
+import { selectDiners, conflicts } from "@/lib/recipes/diners";
 import { addDays, dateInTimeZone, isCalendarDate, mondayOfWeek, normalizeTimeZone } from "@/lib/dates";
 import { nutritionContext } from "@/lib/ai/nutrition-context";
 import { type NextRequest } from "next/server";
@@ -78,7 +79,7 @@ export async function POST(req: NextRequest) {
       supabase
         .from("pantry_items")
         .select("name")
-        .eq("user_id", user.id)
+        .eq("user_id", user.id).gt("qty",0).or("expires_at.is.null,expires_at.gte.now")
         .limit(60),
       supabase
         .from("meal_plan_entries")
@@ -93,6 +94,8 @@ export async function POST(req: NextRequest) {
   const userProgramIds =
     ((profile as { active_programs?: string[] | null } | null)
       ?.active_programs) ?? [];
+  if (!profile) return Response.json({ error:"Household settings unavailable." },{ status:503 });
+  const diners = selectDiners(profile);
   const family = (
     (profile as { family_json?: FamilyMember[] | null } | null)?.family_json ??
     []
@@ -152,11 +155,11 @@ export async function POST(req: NextRequest) {
       current_plan: currentPlan,
       week_dates: dates,
       ...nutritionContext(profile),
-      dietary_restrictions: profile?.dietary_restrictions ?? [],
+      dietary_restrictions: diners.dietary_restrictions,
       household_allergies: householdAllergies,
       household_dislikes: householdDislikes,
       household_medical: householdMedical,
-      pantry_hints: (pantry ?? []).map((p: { name: string }) => p.name),
+      pantry_hints: (pantry ?? []).map((p: { name: string }) => p.name).filter(name => !conflicts(name,diners).length),
       household_size: 1 + family.length,
       active_program_context: programContext,
       family: family.map((f) => ({

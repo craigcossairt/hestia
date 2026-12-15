@@ -1,378 +1,86 @@
 # Hestia
 
-> In Greek mythology, **Hestia** was the goddess of the hearth, home, and
-> family — the keeper of the sacred fire that was never allowed to go out.
-> She got the first offering at every meal. Quietly central rather than
-> dramatically powerful: the household ritual of feeding the people you love.
->
-> That's the app. A calm meal planner that sits with you at the kitchen
-> counter — daily nutrition targets, an AI coach who knows your household,
-> inventory-aware grocery lists, and recipe + cook flows. Not a tracker that
-> shames you. A hearth.
+Hestia is a personal, self-hosted meal planner and cookbook. It takes its name from the Greek goddess of the hearth. The idea is simple. Save a recipe in your own words, decide how much to make, buy what you need, then cook from the same plan.
 
-Built over the course of a weekend as a personal project, kept as one. Open-sourced under MIT so anyone
-can fork it and run their own instance.
+The hosted instance is private to the author's family. You can run your own under the [MIT license](./LICENSE). Hestia treats one signed-in account as one household. Family profiles describe the people eating. Separate accounts have their own recipes, plans and lists.
 
----
+## At the kitchen counter
 
-## What's in it
+- **Today** shows the household's local date, dinner ideas, planned meals and logging. You can use Hestia without entering body measurements or enabling nutrition targets.
+- **Recipes** supports drafts, typed and pasted recipes, links, private photos, bookmarks, ratings, search and 12 starters. Pages with structured recipe data can import without a model. Review ingredients, quantities, yield and the full method before saving.
+- **Flow** opens first. It puts ingredients beside the steps that use them. Read across on a wide display or follow the branches on a phone. Unreviewed recipes show their original method with a link to the editor. Recipe, Cook and print use the same quantities.
+- **Plan** lets you choose up to four dinners before assigning days, schedule full weeks, and specify portions for now and later. Optional generation has a preview.
+- **Shop** combines demand from the plan and included flexible dinners with inventory, staples and your shopping preferences. Check off items by aisle, add extras, save a trip offline or review matched Kroger packages.
+- **Inventory** keeps pantry, fridge and freezer stock plus prepared portions. After cooking, log portions, freeze some, or reserve lunch from the same batch.
+- **Profile** controls appearance, timezone, nutrition, shopping preferences, integrations, recipe archives and optional local timing measurements. The mobile navigation puts Profile under **More**.
 
-| Surface | What it does |
-|---|---|
-| **/today** | Daily dashboard — kcal + macro rings, today's meals, quick-log |
-| **/plan** | 7-day grid, AI-generated weekly plans, drag-to-rearrange |
-| **/inventory** | Pantry + fridge + freezer with barcode scan, receipt OCR, paste-bulk |
-| **/shop** | Plan ∩ inventory → grocery list, optional Kroger pricing + send-to-cart |
-| **/recipes** | Library, AI generation, URL import, photo OCR import, cook mode |
-| **/coach** | Chat with an AI that knows your targets, pantry, and household |
-| **/programs** | Multi-active programs (Family Meals, 16:8 IF, Workout Fuel, …) |
-| **/family** | Per-member profiles + per-member program assignments |
-| **/stats** | Long-term trend view (weight, macros, adherence) |
-| **/me** | Profile, dietary preferences, dark mode, integrations, sign out |
+### Reading and appearance
 
-Designed mobile-first as a PWA — installs to iOS/Android home screens with
-the same web codebase. No app store, no native build.
+Dusk pairs Fraunces recipe headings and method text with Inter controls and tabular numbers. Regular is the default text size. Use your device's larger text or browser zoom if useful. The **System** setting follows the device, including changes while Hestia is open. **Light** and **Dark** override it for this account. Switch from the sidebar, **More**, or **Profile → Appearance**. Peach and coral stay the same in both modes. Backgrounds, borders and foreground text adjust for contrast. You can also pin Inventory on the mobile bar.
 
-## Stack
+See the [kitchen guide](./docs/KITCHEN.md) for a two-portion walkthrough, Flow grammar, offline use, restore checks, testing and upgrade notes.
 
-| Layer | What |
-|---|---|
-| Framework | **Next.js 16** App Router, TypeScript, Turbopack |
-| Styling | **Tailwind v4** (CSS-first config in `app/globals.css`) |
-| UI primitives | Custom design system in `components/ds/` |
-| Data | **Supabase** Postgres + Auth (OTP) + Storage + Row-Level Security |
-| AI | Pluggable provider via **Vercel AI SDK** — defaults to xAI Grok, swap to OpenAI / Anthropic / Google / Vercel AI Gateway with one env var |
-| Server state | TanStack Query |
-| Barcode | `@zxing/browser` + Open Food Facts API |
-| Nutrition refinement | USDA FoodData Central |
-| Grocery | Kroger Public API (Locations + Products + Cart + Profile) |
-| Photos | og:image → Brave → Pexels → AI image gen → stylised SVG |
-| Hosting | Vercel (Hobby tier is enough for a household) |
+## Run your own copy
 
-## Try it
+Use Node.js 24 or later, npm, and a Supabase project with Auth, Postgres and Storage. The app uses the Next.js 16 App Router, React 19, TypeScript and Tailwind CSS 4. See [package.json](./package.json) and [package-lock.json](./package-lock.json) for the current versions. No model or store account is required to start.
 
-The hosted instance at the production URL is **private to my immediate
-family** — sign-up is gated by an email allowlist (see *Limit who can sign
-up*, below). To try Hestia, the path is to fork and deploy your own. Setup
-is ~15 minutes if you have a Supabase + Vercel account, and runs entirely
-on free tiers for personal use.
+1. Clone and install the locked dependencies.
 
----
-
-## Self-host
-
-### 1. Clone + install
-
-```bash
-git clone https://github.com/craigcossairt/hestia.git
-cd hestia
-npm install
-```
-
-### 2. Provision Supabase (free tier)
-
-- Create a project at https://supabase.com.
-- Project Settings → API → copy the project URL and the **anon** key.
-- SQL editor → paste each file in `supabase/migrations/` **in order**
-  (0001 → 0018+) → Run.
-- Authentication → URL Configuration → add `http://localhost:3000/auth/callback`
-  (and your production URL once deployed).
-- Authentication → Email Templates → optional: customise the OTP email
-  subject so it doesn't look like a Supabase notification.
-
-### 3. Pick an AI provider
-
-Hestia ships with xAI Grok by default — get a key at https://console.x.ai
-(free credits on signup). To use a different provider, see *Choosing an AI
-provider* below.
-
-### 4. Configure env vars
-
-Copy `.env.local.example` to `.env.local` and fill in at minimum:
-
-```
-NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJ...
-XAI_API_KEY=xai-...
-NEXT_PUBLIC_APP_URL=http://localhost:3000
-```
-
-The example file documents every optional integration (Brave, Pexels,
-USDA, Kroger) with what they unlock and where to get the keys.
-
-### 5. Run
-
-```bash
-npm run dev
-```
-
-Open http://localhost:3000.
-
-### 6. Deploy to Vercel
-
-1. Push your fork to GitHub.
-2. https://vercel.com/new → import the repo.
-3. Set the same env vars in Project Settings → Environment Variables (set
-   `NEXT_PUBLIC_APP_URL` to your production URL).
-4. Add the production callback URL to Supabase Auth → URL Configuration.
-5. Deploy.
-
-For Kroger integration also add the production redirect URI exactly as
-`{NEXT_PUBLIC_APP_URL}/api/kroger/oauth/callback` to your Kroger app's
-Production environment.
-
----
-
-## Limit who can sign up
-
-If you're hosting an instance and only want specific people to sign in
-(e.g. household members on your own deployment), set:
-
-```
-SIGNUP_ALLOWLIST=alice@example.com,bob@example.com
-```
-
-When set, only the listed addresses can request a magic code on `/login`
-— everyone else gets a friendly note pointing them at this repo to run
-their own instance. Leave unset for fully-open sign-up.
-
----
-
-## Setting up a public demo deploy
-
-If you want a separate "anyone can try without signing up" instance —
-distinct from your real one — the pattern is:
-
-1. **Create a second Supabase project** for demo data only. Run all
-   migrations in order, same as a normal install.
-2. **Manually create one demo user** in the demo project's Auth tab
-   (e.g. `demo@hestia.app`). Note its UUID.
-3. **Seed it.** From your local clone, with the demo project's URL
-   and service-role key:
-   ```bash
-   SUPABASE_URL=https://<demo>.supabase.co \
-   SUPABASE_SERVICE_ROLE_KEY=eyJ... \
-   DEMO_USER_ID=<uuid-from-step-2> \
-   npx tsx scripts/seed-demo.ts
+   ```sh
+   git clone https://github.com/craigcossairt/hestia.git
+   cd hestia
+   npm ci
    ```
-   The script wipes + reseeds a realistic household (one adult, two
-   kids, full pantry, weekly plan, eight weeks of weight logs, the
-   curated starter recipe library). Re-run any time you want a fresh
-   demo state.
-4. **Deploy to a separate Vercel project** (`hestia-demo` or similar)
-   with env vars pointing at the demo Supabase, and either:
-   - leave `SIGNUP_ALLOWLIST` set to just the demo email (most robust), or
-   - leave it unset (open sign-up — fine for a throwaway DB).
-5. **Document the demo creds** somewhere visitors will find them
-   (landing page, README badge, etc.).
 
-A nightly cron that re-runs `seed-demo.ts` keeps the data fresh.
+2. On an empty Supabase project apply every file under [supabase/migrations](./supabase/migrations) in filename order. For a local project initialized with the Supabase CLI, `supabase start` applies migrations on first setup. On an existing installation, read [Upgrading](./docs/KITCHEN.md#upgrading) first.
+3. Enable Supabase email sign-in. Use the app origin as the Site URL. Configure **both** the confirmation email for new users and the magic link or OTP email for returning users to contain the sign-in code. A link-only template will leave a user waiting at the code form. See [Supabase passwordless email](https://supabase.com/docs/guides/auth/auth-email-passwordless).
 
----
+   ```html
+   <p>Your Hestia sign-in code is <strong>{{ .Token }}</strong>.</p>
+   ```
 
-## Choosing an AI provider
+4. Copy [.env.local.example](./.env.local.example) to `.env.local`. Set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` to the project API URL and its publishable or legacy anon key. Only use public configuration in `NEXT_PUBLIC_` variables. Set `NEXT_PUBLIC_APP_URL` to the external origin when using a reverse proxy. Restart after changing environment variables. Rebuild production assets after public configuration changes.
+5. Run `npm run dev`, open [localhost](http://localhost:3000), and enter the code from your email. On the first screen, **Plan meals for my household** skips body and target setup. Check the timezone. Go to **Recipes → Load 12 starter recipes**. For a quick trial, open **Chicken stir-fry with brown rice**.
+6. To run a production build use `npm run build` and `npm start`. Configure the same environment on the deployment host before building. Use HTTPS outside localhost so that the service worker can install. A browser needs one successful online visit before it can open saved content offline.
 
-Hestia routes every AI call through `lib/ai/provider.ts`, which picks a
-provider based on `AI_PROVIDER`. Defaults to `xai`.
+### Private households
 
-| `AI_PROVIDER` | Required env | Default fast model | Default vision model | Default image model |
-|---|---|---|---|---|
-| `xai` (default) | `XAI_API_KEY` | `grok-4.3` | `grok-4.3` | `grok-imagine-image-2.0` |
-| `openai` | `OPENAI_API_KEY` | `gpt-4o-mini` | `gpt-4o-mini` | `dall-e-3` |
-| `anthropic` | `ANTHROPIC_API_KEY` | `claude-haiku-4-5-20251001` | `claude-haiku-4-5-20251001` | — |
-| `google` | `GOOGLE_GENERATIVE_AI_API_KEY` | `gemini-2.5-flash` | `gemini-2.5-flash` | `imagen-3.0-generate-001` |
-| `gateway` | `AI_GATEWAY_API_KEY` | `xai/grok-4.3` | `xai/grok-4.3` | `xai/grok-imagine-image-2.0` |
+Set `SIGNUP_ALLOWLIST` to a comma-separated list of email addresses. Blank or unset allows open sign-up. For an invite-only project, also configure sign-ups in Supabase Auth and invite the intended accounts. The application allowlist and Auth settings operate separately.
 
-Override the model per role with `AI_MODEL_FAST` / `AI_MODEL_BULK` /
-`AI_MODEL_VISION` / `AI_MODEL_IMAGE`. With the Vercel AI Gateway, model
-strings use the `provider/model-id` form so you can pick from any
-supported provider with a single key.
+For demonstrations, use a separate project and fictional household. The starter button works in the signed-in app without an administrative key. Keep real household and test data separate.
 
-### Consistency across providers
+## Optional services
 
-Every Hestia AI call prefixes a shared **`BASE_SYSTEM`** block
-(`lib/ai/prompts/system.ts`) defining the assistant's voice, US-units
-convention, and hard rules around allergies / medical conditions / honest
-macros. Switching `AI_PROVIDER` keeps the same instructions in front of
-every model — outputs stay structurally consistent.
+Enable a service only if you're comfortable sending the corresponding inputs to it. URL import contacts the source website. Photo transcription sends the prepared scan to the model provider when you select **Transcribe with AI**. Generated plans, suggestions and coaching may use household preferences and food history. You can read pasted text, edit a recipe, use Flow, shop and record meals with the model keys unset.
 
-Sampling defaults (`AI_TEMPERATURE`, optional `AI_SEED`) are also shared
-via `getModelOpts()`, so deterministic-leaning behaviour carries across
-providers.
+| Feature | Server configuration |
+| --- | --- |
+| AI via xAI, the default | `AI_PROVIDER=xai` and `XAI_API_KEY` |
+| AI via OpenAI | `AI_PROVIDER=openai` and `OPENAI_API_KEY` |
+| AI via Anthropic | `AI_PROVIDER=anthropic` and `ANTHROPIC_API_KEY` |
+| AI via Google | `AI_PROVIDER=google` and `GOOGLE_GENERATIVE_AI_API_KEY` |
+| AI via Vercel AI Gateway | `AI_PROVIDER=gateway` and `AI_GATEWAY_API_KEY` |
+| Food photos | Optional `BRAVE_SEARCH_API_KEY` and `PEXELS_API_KEY`. AI images require an image-capable provider. |
+| USDA lookup | `USDA_API_KEY` |
+| Kroger prices and cart | `KROGER_CLIENT_ID` and `KROGER_CLIENT_SECRET`. Register `/api/kroger/oauth/callback` under the exact app origin. Users select a store and connect their own account for cart access. |
+| Scheduled daily insights | A model provider, `CRON_SECRET` and a server-only `SUPABASE_SERVICE_ROLE_KEY` or `SUPABASE_SECRET_KEY`. [vercel.json](./vercel.json) declares a daily call at 14:00 UTC. Omit that schedule from deployments that will never run it. |
 
-### Recipe photos
+[Provider defaults](./lib/ai/provider.ts) are configurable with `AI_MODEL_FAST`, `AI_MODEL_BULK`, `AI_MODEL_VISION` and `AI_MODEL_IMAGE`. Check current provider availability and pricing for your account. Set `AI_DISABLE_SEARCH=true` to turn off automatic xAI search. `AI_DAILY_LIMIT_PER_USER` accepts a positive integer. The default is 100 counted requests per database day. A request can lead to multiple provider calls, and scheduled insights are separate. Use provider-side billing controls for spending limits.
 
-When a recipe is generated or imported, Hestia tries:
+### Storage and backup
 
-1. **og:image** of the source page (URL-imported recipes)
-2. **Brave web image search** (set `BRAVE_SEARCH_API_KEY`, free 2k/month)
-3. **Pexels search** (set `PEXELS_API_KEY`, free, generous tier)
-4. **AI image generation** if your provider supports it
-5. **Stylised SVG fallback** — every recipe always has a visual
+New user-uploaded dish photos and original scans are private to the account. Older public Storage objects, generated photos in the public recipe photo bucket and third-party image links keep their existing visibility. See [exports and recovery](./docs/KITCHEN.md#exports-and-recovery) before moving data. Keep a database and storage backup for the whole installation.
 
-### Nutrition refinement
+## Development and checks
 
-When `USDA_API_KEY` is set, AI-generated recipe macros get refined against
-real USDA per-100g values whenever ingredients can be matched with high
-confidence. The AI's estimate is kept as a fallback when coverage is too
-low to trust. Free, 1k requests/hour. Get a key at
-https://fdc.nal.usda.gov/api-key-signup.html
+- `npm run check` runs TypeScript, ESLint and the Node tests.
+- `npx playwright install chromium` installs the test browser. `npm run test:ui` exercises the actual components, print layout and offline reader in Chromium with fixtures. It uses simulated server actions and store products. Set `HESTIA_UI_OUTPUT` to a directory to keep screenshots. For extra browser coverage install `npx playwright install webkit firefox` and set `HESTIA_UI_BROWSER` to `webkit` or `firefox` for another run. The service worker network test and PDF page count run in Chromium.
+- `docker pull postgres:17-alpine` prepares the local image for `npm run test:db`. The runner uses two temporary containers, synthetic accounts, minimal Auth and Storage fixtures, the actual migrations and SQL tests. It checks a restore across instances and follows a dinner through lunch. It never connects to a configured Supabase project.
+- `npm run build` also builds the offline reader. Run `npm run measure:entry` after a successful production build to compare initial route JavaScript. In development, `npm run offline` refreshes the standalone reader after changes to its dependencies.
+- `/dev/ds` shows the design primitives. The [release checklist](./docs/KITCHEN.md#release-checks) covers the signed-in paths that the fixture suites cannot verify.
 
----
+The app router and server actions live in [app](./app), interactive controls in [components](./components), and shared rules in [lib](./lib). [offline/reader.tsx](./offline/reader.tsx) reuses the cooking rules. Database changes live in ordered [migrations](./supabase/migrations). Read the relevant installed Next.js guide under `node_modules/next/dist/docs/` before changing framework code.
 
-## Cost expectations
+## Contributing and license
 
-Running Hestia for a single household on free tiers, expect roughly:
-
-| Service | Tier | Monthly cost |
-|---|---|---|
-| Vercel | Hobby | $0 |
-| Supabase | Free | $0 (< 500MB DB, < 1GB storage) |
-| xAI Grok | Pay-as-you-go | $1–5 for ~1 active user |
-| USDA FDC | Free | $0 |
-| Brave Search | Free | $0 (under 2k queries/month) |
-| Pexels | Free | $0 |
-| Kroger Public API | Free (Personal App) | $0 |
-
-xAI is the only meaningful variable cost. A typical week — generating one
-weekly plan, ~10 recipe creations, ~20 quick-logs, daily Coach use — runs
-about $1. Plan generation is the biggest single cost (~$0.30 per
-21-meal plan with live web search enabled) so set `AI_DISABLE_SEARCH=true`
-if you want to drop that to ~$0.05.
-
-For multiple users on a shared hosted instance: rate-limit the AI
-endpoints. (Not yet implemented in this codebase — see open issues.)
-
----
-
-## First-run flow
-
-1. `/login` — enter your email, paste the OTP code from your inbox.
-2. `/onboard` — multi-step form. Hestia computes a target via Mifflin–St
-   Jeor and writes a narrative with your AI provider.
-3. `/result` — target reveal.
-4. `/today` — daily dashboard.
-
----
-
-## Architecture map
-
-```
-app/
-├── (app)/                  # authenticated app shell (sidebar + tab bar)
-│   ├── today/              # daily dashboard
-│   ├── plan/               # 7-day plan grid
-│   ├── inventory/          # pantry + fridge + freezer
-│   ├── shop/               # derived grocery list + Kroger integration
-│   ├── recipes/            # library + detail + cook + edit
-│   ├── coach/              # AI chat with household context
-│   ├── programs/           # multi-active programs library
-│   ├── family/             # per-member profiles
-│   ├── stats/              # long-term trends
-│   ├── me/                 # profile, settings, integrations, sign out
-│   └── layout.tsx          # shell
-├── (auth)/login/           # OTP sign-in
-├── (onboarding)/           # multi-step form + result reveal
-├── auth/callback/          # Supabase OAuth callback
-├── api/
-│   ├── ai/
-│   │   ├── coach/chat              # streaming chat
-│   │   ├── estimate-macros         # quick-log → macros (with FDC refine)
-│   │   ├── family-tonight          # plate-by-plate dinner builder
-│   │   ├── insights/generate       # daily insight cron
-│   │   ├── pantry-bulk-parse       # paste list → structured items
-│   │   ├── pantry-receipt          # receipt photo → vision → items
-│   │   ├── plan-week               # 7-day plan generation (preview/refine/save)
-│   │   ├── recipe-generate         # prompt → structured recipe
-│   │   ├── recipe-parse            # URL → fetch → structured recipe
-│   │   ├── recipe-photo            # cookbook page → vision → recipe
-│   │   ├── substitutions           # ingredient swaps
-│   │   └── sunday-prep             # batch-cook timeline
-│   ├── cron/daily-insights         # Vercel cron
-│   ├── kroger/oauth/{start,callback}  # per-user Kroger OAuth
-│   └── pantry/barcode              # Open Food Facts lookup
-├── manifest.ts             # PWA manifest
-├── icon.png, apple-icon.png # app icons
-└── globals.css             # design tokens + Tailwind v4 theme
-
-components/
-├── ds/                     # design system primitives (Btn, Card, Drawer, …)
-├── shell/                  # sidebar + mobile tab bar + More sheet
-├── onboarding/             # multi-step form
-├── today/                  # dashboard pieces
-├── plan/                   # week grid + recipe picker
-├── inventory/              # pantry/fridge/freezer + add modal
-├── recipe/                 # library, detail, cook, add modal
-├── grocery/                # row + send-to-cart
-├── coach/                  # chat UI
-├── programs/               # program cards + activate
-├── family/                 # member cards + tonight builder
-├── stats/                  # trend charts
-└── me/                     # profile sections (kroger, never-shop, etc.)
-
-lib/
-├── ai/
-│   ├── provider.ts                 # pluggable getModel()/getProviderOptions()
-│   ├── photo.ts                    # resolveRecipePhoto() chain
-│   ├── targets.ts                  # Mifflin–St Jeor (deterministic)
-│   └── prompts/                    # system + per-route prompt builders
-├── grocery/derive.ts               # plan ∩ inventory → grouped list
-├── inventory/                      # location + decrement helpers
-├── kroger/                         # banners, package-size, cart, products
-├── nutrition/                      # FDC refinement, portion conversion
-├── programs/                       # program registry + kind helpers
-├── recipes/                        # save, photo persist
-├── seed/                           # starter recipe library
-├── supabase/                       # client, server, middleware
-├── types/database.ts               # hand-rolled DB types
-└── family.ts                       # member typedef + helpers
-
-supabase/migrations/                # 0001 → 0018+, run in order
-```
-
----
-
-## Upgrading
-
-See [the household workflow upgrade notes](docs/UPGRADE-2026-11.md) for the required migrations, timezone setup, offline shopping, and access controls.
-
-## Verification checklist
-
-| Check | How |
-|---|---|
-| Build green | `npm run build` |
-| Type-check | `npm run typecheck` |
-| Regression tests | `npm test` |
-| All checks | `npm run check` |
-| Lint | `npm run lint` |
-| OTP sign-in | `/login` → enter email → paste code from inbox |
-| Onboarding | walk all steps → land on `/result` with kcal target |
-| AI generate | `/recipes` → + Add → "high-protein dinner" → recipe lands |
-| Pantry derive | bulk-paste → save 5 items → assign recipe → `/shop` shows what's missing |
-| RLS | sign in as a second user → cannot read first user's data via SQL editor |
-| PWA | open deployed URL in Chrome/Safari on phone → Add to Home Screen → opens standalone |
-| Allowlist | set `SIGNUP_ALLOWLIST=` to a single email → other addresses are rejected |
-
----
-
-## Design system preview
-
-`/dev/ds` renders every primitive — useful when iterating on tokens or
-adding new variants.
-
----
-
-## Contributing
-
-This is a personal project so PRs aren't actively solicited, but if you
-fix a bug or add something useful, open an issue first to talk it
-through. See [SECURITY.md](./SECURITY.md) for vulnerability reports.
-
-## License
-
-[MIT](./LICENSE) — fork it, modify it, ship your own. Attribution
-appreciated but not required.
-
-The name *Hestia* is from public-domain Greek mythology; if you want to
-keep using it for your fork that's fine, but a different name often
-helps people find your project distinct from this one.
+This is a personal project. Please open an issue before starting a contribution. See [CONTRIBUTING.md](./CONTRIBUTING.md), [SECURITY.md](./SECURITY.md) and the [MIT license](./LICENSE). You're welcome to use the name Hestia for a fork, though a distinct name can help people recognize your project.

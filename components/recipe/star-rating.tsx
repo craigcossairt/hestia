@@ -7,6 +7,7 @@ import { rateRecipe } from "@/app/(app)/recipes/actions";
 
 interface StarRatingProps {
   recipeId: string;
+  label?: string;
   initialRating?: number;
   size?: number;
   readOnly?: boolean;
@@ -14,6 +15,7 @@ interface StarRatingProps {
 
 export function StarRating({
   recipeId,
+  label = "this recipe",
   initialRating = 0,
   size = 18,
   readOnly = false,
@@ -22,27 +24,35 @@ export function StarRating({
   const [hover, setHover] = useState(0);
   const [pending, start] = useTransition();
   const display = hover || rating;
+  const [error,setError]=useState("");
 
   return (
-    <div className="flex gap-0.5" aria-label="rating">
+    <div role="group" className="flex flex-wrap max-w-full" aria-label={`Rate ${label}`}>
       {[1, 2, 3, 4, 5].map((n) => (
         <button
           key={n}
           type="button"
+          aria-label={`${n} ${n === 1 ? "star" : "stars"} for ${label}`}
+          aria-pressed={rating === n}
           disabled={readOnly || pending}
           onMouseEnter={() => !readOnly && setHover(n)}
           onMouseLeave={() => !readOnly && setHover(0)}
           onClick={() => {
             if (readOnly) return;
+            setError('');
             setRating(n);
             start(async () => {
-              await rateRecipe(recipeId, n);
+              try{
+                const result=await rateRecipe(recipeId,n);
+                if(result.error){setRating(rating);setError(result.error);}
+              }catch{setRating(rating);setError("Check your connection and try rating again.");}
             });
           }}
           className={cn(
-            "transition-colors",
+            "transition-colors flex justify-center items-center rounded-thumb",
+            !readOnly && "min-h-11 w-11",
             !readOnly && "cursor-pointer",
-            display >= n ? "text-accent" : "text-ink-l",
+            display >= n ? "text-accent" : "text-ink-3",
           )}
         >
           <Star
@@ -52,6 +62,7 @@ export function StarRating({
           />
         </button>
       ))}
+      {error&&<p role="alert" className="w-full p-2 text-danger text-sm">{error}</p>}
     </div>
   );
 }

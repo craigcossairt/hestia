@@ -72,7 +72,7 @@ export function ScopePicker({
             className={cn(
               "px-3 py-1.5 rounded-full font-sans text-[12.5px] border transition-colors",
               opt.active
-                ? "bg-accent text-paper border-accent"
+                ? "bg-action text-action-ink border-accent"
                 : "bg-transparent text-ink-2 border-ink-l hover:border-ink-3 hover:bg-paper-2",
             )}
           >
