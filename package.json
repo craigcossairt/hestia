@@ -21,7 +21,7 @@
   "dependencies": {
     "@ai-sdk/anthropic": "^3.0.139",
     "@ai-sdk/google": "^3.0.142",
-    "@ai-sdk/openai": "^3.0.138",
+    "@ai-sdk/openai": "^4.0.134",
     "@ai-sdk/provider-utils": "^4.0.64",
     "@ai-sdk/react": "^3.0.327",
     "@ai-sdk/xai": "^3.0.150",
