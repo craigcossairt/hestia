@@ -82,5 +82,5 @@ test("Markdown sharing omits scans, source text, query parameters, private notes
   assert.ok(md.includes(recipe.name) && md.includes(recipe.steps_json[0].text));
   assert.ok(!/private|secret|data:image|Name/i.test(md));
   assert.ok(!md.includes(recipe.owner_id!));
-  assert.ok(md.includes("https://example.org/card"));
+  assert.equal(md.trimEnd().split("\n").at(-1), "Source · https://example.org/card");
 });

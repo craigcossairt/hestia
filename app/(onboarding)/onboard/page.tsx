@@ -84,7 +84,6 @@ export default function OnboardPage() {
   const [form, setForm] = useState<FormState>(initial);
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
-  const [draftKey, setDraftKey] = useState<string | null>(null);
   const [restored, setRestored] = useState(false);
   const [initializing, setInitializing] = useState(true);
   const tracking = form.nutrition_tracking;
@@ -97,10 +96,13 @@ export default function OnboardPage() {
       if (!active) return;
       if (!data.user) { setError("Sign in again to continue setup."); return; }
       const key = `hestia:onboarding:${data.user.id}`;
+      // Older builds kept the entire form in this tab's storage. Consume an
+      // existing draft once. New answers stay in React state until submission.
       let hasDraft = false;
       try {
         const stored = sessionStorage.getItem(key);
         if (stored) {
+          sessionStorage.removeItem(key);
           const draft = JSON.parse(stored);
           const parsed = onboardingDraftSchema.safeParse(draft.form);
           if (draft.version === 1 && parsed.success) {
@@ -133,16 +135,10 @@ export default function OnboardPage() {
           });
         }
       }
-      setDraftKey(key);
       setInitializing(false);
     }).catch(() => { if (active) setError("Your setup could not be loaded. Reload to try again."); });
     return () => { active = false; };
   }, []);
-
-  useEffect(() => {
-    if (!draftKey) return;
-    try { sessionStorage.setItem(draftKey, JSON.stringify({ version: 1, step, form })); } catch { /* Optional. */ }
-  }, [draftKey, step, form]);
 
   useEffect(() => {
     document.getElementById("onboard-step-title")?.focus();
@@ -196,7 +192,6 @@ export default function OnboardPage() {
       const result = await submitOnboarding(payload);
       if (result?.error) setError(result.error);
       else if (result.next) {
-        try { if (draftKey) sessionStorage.removeItem(draftKey); } catch { /* Optional. */ }
         router.push(result.next);
       }
     });
@@ -208,7 +203,12 @@ export default function OnboardPage() {
     <main className="min-h-screen flex items-center justify-center px-6 py-12">
       <Card className="w-full max-w-md p-8 flex flex-col gap-7">
         <StepDots total={visibleSteps.length} current={visibleSteps.indexOf(step)} />
-        {restored ? <Body size="xs" dim>Your setup was restored in this tab.</Body> : null}
+        {(restored || step === 0) && (
+          <Body size="xs" dim>
+            {restored ? "Your previous draft was restored. " : ""}
+            Finish setup to save your answers. Reloading clears unsaved changes.
+          </Body>
+        )}
 
         {step === 0 && (
           <Step

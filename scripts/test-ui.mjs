@@ -21,6 +21,7 @@ import {PlannedMealCard,LogAnythingButton,EmptyMealCard} from "@/components/toda
 import {GroceryPriceProvider,GroceryPriceSummary} from "@/components/grocery/price-provider";
 import {SendToCart} from "@/components/grocery/send-to-cart";
 import RecipesPage from "@/app/(app)/recipes/page";
+import OnboardPage from "@/app/(onboarding)/onboard/page";
 import {AppShell} from "@/components/shell/app-shell";
 import {TimingPanel} from "@/components/me/timing-panel";
 import {AddRecipeFab} from "@/components/recipe/add-recipe-fab";
@@ -95,6 +96,10 @@ function Harness({library}){
   </AppShell>;
 }
 async function render(){
+  if(params.has("setup")) {
+    createRoot(document.getElementById("root")).render(<OnboardPage />);
+    return;
+  }
   const library=params.has("library")?await RecipesPage({searchParams:Promise.resolve(Object.fromEntries(params))}):null;
   createRoot(document.getElementById("root")).render(<Harness library={library}/>);
 }
@@ -102,7 +107,10 @@ render();
 `;
 const adapters = `
 import {lazy, Suspense} from "react";
+export const submitOnboarding=async()=>({error:"Unexpected setup submission"});
 export const createClient=()=>({
+  auth:{getUser:async()=>({data:{user:{id:window.recipe.owner_id}}})},
+  eq(){return this;},maybeSingle:async()=>({data:{name:"Saved cook",nutrition_tracking:false}}),
   data:[window.recipe],from(){return this;},select(){return this;},order(){return this;},limit(){return this;},ilike(){return this;}
 });
 export const getViewer=async()=>({user:{id:window.recipe.owner_id},supabase:{
@@ -182,6 +190,11 @@ const { outputFiles } = await build({
     {
       name: "fixtures",
       setup(b) {
+        b.onResolve({ filter: /^\.\/actions$/ }, (args) =>
+          args.importer.replaceAll("\\", "/").endsWith("/onboard/page.tsx")
+            ? { path: "test-adapters", namespace: "test" }
+            : undefined,
+        );
         b.onResolve(
           { filter: /^(@ai-sdk\/react|@\/lib\/supabase\/(client|viewer)|.*\/seed-action)$/ },
           () => ({ path: "test-adapters", namespace: "test" }),
@@ -277,7 +290,7 @@ async function open(width, height, colorScheme = "dark", href = url) {
   });
   await page.goto(href);
   await page
-    .locator(".recipe-lead, [data-test=workflow], [aria-controls=recipe-filters]")
+    .locator(".recipe-lead, [data-test=workflow], [aria-controls=recipe-filters], #onboard-step-title")
     .first()
     .waitFor({ state: "attached" });
   await page.evaluate(async () => {
@@ -640,6 +653,25 @@ try {
   ]);
   await shop.close();
   console.log("Passed meal entry, shopping preview, unmatched and checked items with fixture products");
+  const setup = await open(390, 844, "light", origin + "/onboard?setup=1");
+  const firstName = setup.getByLabel("Your first name");
+  await firstName.fill("Temporary cook");
+  await button(setup, "next →").click();
+  await setup.getByPlaceholder("Peanuts, shellfish").fill("Temporary sample");
+  await button(setup, "← back").click();
+  assert.equal(await firstName.inputValue(), "Temporary cook");
+  assert.equal(
+    await setup.evaluate(() =>
+      Object.keys(sessionStorage).some((key) => key.startsWith("hestia:onboarding:")),
+    ),
+    false,
+  );
+  await setup.reload();
+  await firstName.waitFor();
+  assert.equal(await firstName.inputValue(), "Saved cook");
+  await setup.close();
+  console.log("Passed private setup navigation and reloading saved preferences");
+
   const phone = await open(390, 844);
   await fits(phone);
   assert.equal(await phone.locator(".flow-down").isVisible(), true);
