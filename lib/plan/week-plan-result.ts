@@ -4,6 +4,7 @@ import {
   type PlanSlot,
   type PlanWeekResult,
 } from "@/lib/ai/prompts/plan-week";
+import { chooseMeals } from "@/lib/plans/selection";
 import type { GeneratedRecipe } from "@/lib/ai/prompts/recipe";
 
 export type WeekStreamPhase = "streaming" | "saving" | "done" | "error";
@@ -29,24 +30,9 @@ export type PlanSalvageResult = {
   issues: PlanPersistIssue[];
 };
 
-const PLAN_SLOTS: readonly PlanSlot[] = [
-  "breakfast",
-  "lunch",
-  "dinner",
-  "snack",
-  "dessert",
-  "beverage",
-];
+const PLAN_SLOTS: readonly PlanSlot[] = ["breakfast", "lunch", "dinner", "snack", "dessert", "beverage"];
 
-const AISLES = [
-  "produce",
-  "protein",
-  "dairy",
-  "pantry",
-  "frozen",
-  "spices",
-  "bakery",
-] as const;
+const AISLES = ["produce", "protein", "dairy", "pantry", "frozen", "spices", "bakery"] as const;
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -81,12 +67,32 @@ export function cloneStreamedMeals(meals: unknown[]): unknown[] {
       return JSON.parse(JSON.stringify(meals)) as unknown[];
     } catch {
       return meals.map((meal) =>
-        meal && typeof meal === "object"
-          ? { ...(meal as Record<string, unknown>) }
-          : meal,
+        meal && typeof meal === "object" ? { ...(meal as Record<string, unknown>) } : meal,
       );
     }
   }
+}
+
+// An interrupted preview can still be reviewed. Never invent servings,
+// amounts, directions or nutrition for the missing parts of a meal.
+// Keep original indices until chooseMeals has relinked the leftovers.
+export function reviewableMeals(items: unknown[], slots: PlanSlot[]): PlanWeekResult["meals"] {
+  const keep = new Set<number>();
+  const parsed = items.slice(0, 60).map((item, index) => {
+    const result = PlanMealSchema.safeParse(item);
+    if (!result.success || !slots.includes(result.data.slot)) return { date: "", slot: "dinner" as const };
+    const recipe = result.data.recipe;
+    if (
+      recipe &&
+      (!recipe.name.trim() ||
+        recipe.ingredients.some((ing) => !ing.name.trim() || !ing.unit.trim() || ing.qty <= 0) ||
+        recipe.steps.some((s) => !s.text.trim()))
+    )
+      return { date: "", slot: "dinner" as const };
+    keep.add(index);
+    return result.data;
+  });
+  return chooseMeals(parsed, keep);
 }
 
 export function persistablePlanWeek(value: unknown): PlanWeekResult | null {
@@ -169,13 +175,7 @@ export function planWeekRichness(plan: PlanWeekResult | null): number {
     const recipe = meal.recipe;
     if (!recipe) return sum;
     const detailBonus = recipe.tags?.includes("needs-detail") ? 0 : 20;
-    return (
-      sum +
-      1 +
-      detailBonus +
-      (recipe.ingredients?.length ?? 0) +
-      (recipe.steps?.length ?? 0)
-    );
+    return sum + 1 + detailBonus + (recipe.ingredients?.length ?? 0) + (recipe.steps?.length ?? 0);
   }, 0);
 }
 
@@ -217,13 +217,7 @@ export function expectedWeekMealCount(opts: {
   includeDessert: boolean;
   includeBeverage: boolean;
 }): number {
-  return (
-    7 *
-    (3 +
-      Number(opts.includeSnack) +
-      Number(opts.includeDessert) +
-      Number(opts.includeBeverage))
-  );
+  return 7 * (3 + Number(opts.includeSnack) + Number(opts.includeDessert) + Number(opts.includeBeverage));
 }
 
 export function weekPlanRequestLog(headers: Headers): {
@@ -310,12 +304,7 @@ function salvageRecipe(
 
   const defaults = slotDefaults(slot);
   let filledDefaults = false;
-  const pickInt = (
-    value: unknown,
-    min: number,
-    max: number,
-    fallback: number,
-  ): number => {
+  const pickInt = (value: unknown, min: number, max: number, fallback: number): number => {
     const parsed = asInt(value, min, max);
     if (parsed != null) return parsed;
     filledDefaults = true;
@@ -341,10 +330,7 @@ function salvageRecipe(
   if (steps.filled) filledDefaults = true;
 
   if (filledDefaults && !uniqueTags.includes("needs-detail")) {
-    uniqueTags = [uniqueTags[0], "needs-detail", ...uniqueTags.slice(1)].slice(
-      0,
-      6,
-    );
+    uniqueTags = [uniqueTags[0], "needs-detail", ...uniqueTags.slice(1)].slice(0, 6);
   }
 
   const recipe: GeneratedRecipe = {
@@ -431,15 +417,12 @@ function salvageSteps(value: unknown): {
   return { items: padded, filled: true };
 }
 
-function salvageFamilyMods(
-  value: unknown,
-): GeneratedRecipe["family_modifications"] | undefined {
+function salvageFamilyMods(value: unknown): GeneratedRecipe["family_modifications"] | undefined {
   const items: NonNullable<GeneratedRecipe["family_modifications"]> = [];
   for (const entry of asList(value)) {
     if (!entry || typeof entry !== "object") continue;
     const raw = entry as Record<string, unknown>;
-    const member_name =
-      typeof raw.member_name === "string" ? raw.member_name.trim() : "";
+    const member_name = typeof raw.member_name === "string" ? raw.member_name.trim() : "";
     const notes = typeof raw.notes === "string" ? raw.notes.trim() : "";
     if (!member_name || notes.length < 4) continue;
     items.push({ member_name, notes });
@@ -493,9 +476,7 @@ function asSlot(value: unknown): PlanSlot | null {
 function asList(value: unknown): unknown[] {
   if (Array.isArray(value)) return value.filter((item) => item != null);
   if (value && typeof value === "object") {
-    return Object.values(value as Record<string, unknown>).filter(
-      (item) => item != null,
-    );
+    return Object.values(value as Record<string, unknown>).filter((item) => item != null);
   }
   return [];
 }
@@ -526,14 +507,7 @@ function coerceMealInts(entry: unknown): unknown {
   const meal = { ...(entry as Record<string, unknown>) };
   if (meal.recipe && typeof meal.recipe === "object") {
     const recipe = { ...(meal.recipe as Record<string, unknown>) };
-    for (const key of [
-      "time_min",
-      "servings",
-      "kcal",
-      "protein",
-      "carbs",
-      "fat",
-    ] as const) {
+    for (const key of ["time_min", "servings", "kcal", "protein", "carbs", "fat"] as const) {
       const n = asNumber(recipe[key]);
       if (n != null) recipe[key] = Math.round(n);
     }
@@ -549,10 +523,7 @@ function mealIssueBase(entry: unknown, index: number): PlanPersistIssue {
     return { index, reason: "" };
   }
   const raw = entry as Record<string, unknown>;
-  const recipe =
-    raw.recipe && typeof raw.recipe === "object"
-      ? (raw.recipe as { name?: unknown })
-      : null;
+  const recipe = raw.recipe && typeof raw.recipe === "object" ? (raw.recipe as { name?: unknown }) : null;
   return {
     index,
     date: typeof raw.date === "string" ? raw.date : undefined,

@@ -1,9 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Wand2 } from "lucide-react";
 import { Btn, Body, Mono } from "@/components/ds";
-import { RefinePlanModal } from "./refine-plan-modal";
+import { rescaleUpcomingPlan } from "@/app/actions/rescale-household-plan";
+import { parseHouseholdChange } from "@/lib/plans/household-rescale";
+import dynamic from "next/dynamic";
+import { DialogLoading } from "@/components/ds/dialog-loading";
+
+const RefinePlanModal = dynamic(() => import("./refine-plan-modal").then(m => m.RefinePlanModal), { loading: DialogLoading });
 
 interface RefinePlanFormProps {
   weekStart?: string;
@@ -36,10 +41,34 @@ export function RefinePlanForm({
   const [text, setText] = useState(initialRefineText ?? "");
   const [open, setOpen] = useState(false);
   const [submitted, setSubmitted] = useState("");
+  const [resizeNote, setResizeNote] = useState<string | null>(null);
+  const [resizeError, setResizeError] = useState<string | null>(null);
+  const [resizing, setResizing] = useState(false);
+  const resizeStarted = useRef(false);
+
+  async function resizeHousehold(reason: string) {
+    if (resizeStarted.current) return;
+    resizeStarted.current = true;
+    setResizing(true);
+    setResizeError(null);
+    setResizeNote(null);
+    const result = await rescaleUpcomingPlan(reason);
+    setResizing(false);
+    if ("error" in result) {
+      resizeStarted.current = false;
+      setResizeError(result.error);
+      return;
+    }
+    setResizeNote(result.summary);
+  }
 
   function refine() {
     const trimmed = text.trim();
     if (!trimmed) return;
+    if (parseHouseholdChange(trimmed)) {
+      void resizeHousehold(trimmed);
+      return;
+    }
     setSubmitted(trimmed);
     setOpen(true);
   }
@@ -50,8 +79,12 @@ export function RefinePlanForm({
   // need to react to a query-string-driven prop on mount, which is
   // exactly the "synchronise to external system" exception the
   // react-hooks/set-state-in-effect rule allows.
+  //
+  // A household add/remove link must not open the refine modal. That
+  // model deletes meals. The click handler resizes portions instead.
   useEffect(() => {
     if (!initialRefineText || !hasEntries) return;
+    if (parseHouseholdChange(initialRefineText)) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setSubmitted(initialRefineText);
     setOpen(true);
@@ -60,7 +93,7 @@ export function RefinePlanForm({
 
   return (
     <>
-      <div className="rounded-card border border-ink-l bg-card p-4 flex flex-col gap-3 max-w-2xl">
+      <div className="min-w-0 rounded-card border border-ink-l bg-card p-4 flex flex-col gap-3 max-w-2xl">
         <div className="flex items-baseline justify-between gap-2 flex-wrap">
           <Mono className="text-ink-3 text-[10.5px] uppercase tracking-[1.4px]">
             Refine
@@ -71,7 +104,7 @@ export function RefinePlanForm({
             </Body>
           ) : null}
         </div>
-        <div className="flex gap-2 items-stretch">
+        <div className="flex gap-2 flex-wrap items-stretch">
           <input
             value={text}
             onChange={(e) => setText(e.target.value)}
@@ -83,17 +116,25 @@ export function RefinePlanForm({
             }}
             disabled={!hasEntries}
             placeholder="Tell Hestia how to adjust this plan…"
-            className="flex-1 px-3 py-2 rounded-thumb border border-ink-l bg-card text-ink font-sans text-[14px] outline-none focus:border-accent disabled:opacity-50"
+            aria-label="Adjust this plan" className="min-w-0 flex-[1_1_9rem] px-3 py-2 rounded-thumb border border-ink-l bg-card text-ink font-sans text-[14px] outline-none focus:border-accent disabled:opacity-50"
           />
           <Btn
             variant="primary"
             onClick={refine}
-            disabled={!hasEntries || text.trim().length < 3}
+            disabled={!hasEntries || resizing || text.trim().length < 3}
           >
             <Wand2 size={14} strokeWidth={1.5} />
-            Refine
+            {resizing ? "Updating…" : "Refine"}
           </Btn>
         </div>
+        {resizeNote ? (
+          <Body size="sm">{resizeNote}</Body>
+        ) : null}
+        {resizeError ? (
+          <Body size="sm" className="text-danger">
+            {resizeError}
+          </Body>
+        ) : null}
         {hasEntries ? (
           <div className="flex flex-wrap gap-1.5">
             {EXAMPLES.map((ex) => (
@@ -110,13 +151,13 @@ export function RefinePlanForm({
         ) : null}
       </div>
 
-      <RefinePlanModal
+      {open && <RefinePlanModal
         open={open}
         onClose={() => setOpen(false)}
         weekStart={weekStart}
         userRequest={submitted}
         entryLabels={entryLabels}
-      />
+      />}
     </>
   );
 }

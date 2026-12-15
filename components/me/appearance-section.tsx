@@ -1,104 +1,82 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
-import { Card, Label, Body, Btn } from "@/components/ds";
+import { useState, useTransition } from "react";
+import { Card, H, Body } from "@/components/ds";
+import { ThemeToggle } from "@/components/shell/theme-toggle";
 import { updateAppearance } from "@/app/(app)/me/actions";
-import { cn } from "@/lib/utils";
-import type { AccentPreset } from "@/lib/types/database";
+import type { AccentPreset, ThemeMode } from "@/lib/types/database";
 
-const PRESETS: Array<{ id: AccentPreset; swatch: string }> = [
-  { id: "charcoal", swatch: "#1a1a1a" },
-  { id: "terracotta", swatch: "#b54a25" },
-  { id: "forest", swatch: "#3f6212" },
-  { id: "ink", swatch: "#1e3a8a" },
-];
+const presets: Record<AccentPreset, string> = {
+  dusk: "#ffcea2",
+  charcoal: "#45414a",
+  terracotta: "#b54a25",
+  forest: "#395933",
+  ink: "#1e3a8a",
+};
 
 export function AppearanceSection({
   initialAccent,
-  initialDark,
+  theme,
+  pinInventory,
 }: {
   initialAccent: AccentPreset;
-  initialDark: boolean;
+  theme: ThemeMode;
+  pinInventory: boolean;
 }) {
-  const [accent, setAccent] = useState<AccentPreset>(initialAccent);
-  const [dark, setDark] = useState<boolean>(initialDark);
   const [pending, start] = useTransition();
-
-  // Apply changes to <html> live so the user sees them immediately.
-  useEffect(() => {
-    const html = document.documentElement;
-    if (accent === "charcoal") html.removeAttribute("data-accent");
-    else html.setAttribute("data-accent", accent);
-  }, [accent]);
-
-  useEffect(() => {
-    const html = document.documentElement;
-    if (dark) html.classList.add("dark");
-    else html.classList.remove("dark");
-  }, [dark]);
-
-  function save() {
+  const [error, setError] = useState(false);
+  function save(args: { accent_preset?: AccentPreset; pin_inventory?: boolean }) {
+    setError(false);
+    if (args.accent_preset) document.documentElement.setAttribute("data-accent", args.accent_preset);
     start(async () => {
-      await updateAppearance({ accent_preset: accent, dark_mode: dark });
+      try {
+        const result = await updateAppearance(args);
+        if (result.error) throw new Error(result.error);
+      } catch {
+        document.documentElement.setAttribute("data-accent", initialAccent);
+        setError(true);
+      }
     });
   }
-
   return (
-    <Card className="p-6 flex flex-col gap-4">
-      <Label accent>appearance</Label>
-
-      <div className="flex items-center justify-between">
-        <Body size="sm" className="text-ink">
-          Theme
-        </Body>
-        <div className="flex gap-1 p-1 bg-paper-2 rounded-full">
-          {[
-            { v: false, label: "Light" },
-            { v: true, label: "Dark" },
-          ].map((opt) => (
+    <Card className="p-5 flex flex-col gap-4">
+      <div className="flex items-center justify-between flex-wrap">
+        <H size="sm" as="h2">
+          Appearance
+        </H>
+        <ThemeToggle theme={theme} />
+      </div>
+      <Body dim size="sm">
+        System follows the light or dark setting on this device. Your accent stays the same.
+      </Body>
+      <fieldset disabled={pending}>
+        <legend className="text-sm mb-2">Accent</legend>
+        <div className="flex flex-wrap gap-2">
+          {Object.entries(presets).map(([id, color]) => (
             <button
-              key={opt.label}
+              key={id}
               type="button"
-              onClick={() => setDark(opt.v)}
-              className={cn(
-                "px-3 py-1 rounded-full font-sans text-[12px] transition-colors",
-                dark === opt.v
-                  ? "bg-card text-ink shadow-[var(--shadow-1)]"
-                  : "text-ink-3",
-              )}
+              aria-pressed={id === initialAccent}
+              onClick={() => save({ accent_preset: id as AccentPreset })}
+              className="min-h-11 px-3 capitalize text-sm rounded-thumb border border-ink-l inline-flex gap-2 items-center aria-pressed:ring-2 ring-ink"
             >
-              {opt.label}
+              <span className="rounded-full size-5 border border-ink/20" style={{ background: color }} />
+              {id}
             </button>
           ))}
         </div>
-      </div>
-
-      <div className="flex items-center justify-between">
-        <Body size="sm" className="text-ink">
-          Accent
-        </Body>
-        <div className="flex gap-2">
-          {PRESETS.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => setAccent(p.id)}
-              aria-label={p.id}
-              className={cn(
-                "w-8 h-8 rounded-full border-2 transition-transform",
-                accent === p.id ? "border-ink scale-110" : "border-ink-l hover:scale-105",
-              )}
-              style={{ background: p.swatch }}
-            />
-          ))}
-        </div>
-      </div>
-
-      <div>
-        <Btn variant="primary" size="sm" onClick={save} disabled={pending}>
-          {pending ? "Saving…" : "Save appearance"}
-        </Btn>
-      </div>
+      </fieldset>
+      <label className="flex items-center gap-3 text-sm min-h-11">
+        <input
+          className="size-5"
+          type="checkbox"
+          disabled={pending}
+          checked={pinInventory}
+          onChange={(e) => save({ pin_inventory: e.target.checked })}
+        />
+        Pin Inventory in place of Recipes on the mobile bar
+      </label>
+      {error && <p role="alert">Couldn’t save appearance. Try again.</p>}
     </Card>
   );
 }

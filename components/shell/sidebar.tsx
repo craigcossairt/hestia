@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { ChevronsLeft, ChevronsRight } from "lucide-react";
 import { Icon, Label } from "@/components/ds";
@@ -17,10 +16,10 @@ import { cn } from "@/lib/utils";
 
 interface SidebarProps {
   user: { name: string | null; email: string } | null;
-  initialDark: boolean;
+  theme: import("@/lib/types/database").ThemeMode;
 }
 
-export function Sidebar({ user, initialDark }: SidebarProps) {
+export function Sidebar({ user, theme }: SidebarProps) {
   const collapsed = useUi((s) => s.sidebarCollapsed);
   const toggle = useUi((s) => s.toggleSidebar);
 
@@ -28,7 +27,7 @@ export function Sidebar({ user, initialDark }: SidebarProps) {
     <aside
       data-collapsed={collapsed}
       className={cn(
-        "hidden md:flex flex-col fixed left-0 top-0 bottom-0 bg-paper-2 border-r border-ink-l transition-[width] duration-200 z-40",
+        "hidden md:flex flex-col overflow-y-auto fixed left-0 top-0 bottom-0 bg-paper-2 border-r border-ink-l transition-[width] duration-200 z-40",
         collapsed ? "w-16 px-2 py-4" : "w-60 px-4 py-4",
       )}
     >
@@ -41,25 +40,10 @@ export function Sidebar({ user, initialDark }: SidebarProps) {
         )}
         aria-label="Hestia home"
       >
-        {collapsed ? (
-          <Image
-            src="/logos/h-mark.png"
-            alt="Hestia"
-            width={512}
-            height={512}
-            priority
-            className="h-9 w-9 group-hover:opacity-80 transition-opacity"
-          />
-        ) : (
-          <Image
-            src="/logos/wordmark.png"
-            alt="Hestia"
-            width={408}
-            height={119}
-            priority
-            className="h-9 w-auto group-hover:opacity-80 transition-opacity"
-          />
-        )}
+        <span className="inline-flex items-center gap-2 font-display font-medium text-[31px] tracking-tight text-ink">
+          <Icon name="fire" size={28} strokeWidth={1.65} className="text-ink fill-coral" />
+          {!collapsed && "Hestia"}
+        </span>
       </Link>
 
       {/* Primary nav */}
@@ -91,7 +75,7 @@ export function Sidebar({ user, initialDark }: SidebarProps) {
             collapsed ? "flex-col gap-1" : "justify-between px-1",
           )}
         >
-          <ThemeToggle initialDark={initialDark} collapsed={collapsed} />
+          <ThemeToggle theme={theme} collapsed={collapsed} />
           <button
             type="button"
             onClick={toggle}
@@ -121,6 +105,8 @@ function NavLink({ item, collapsed }: { item: NavItem; collapsed: boolean }) {
   return (
     <Link
       href={item.href}
+      aria-current={active ? "page" : undefined}
+      aria-label={collapsed ? item.label : undefined}
       title={collapsed ? item.label : undefined}
       className={cn(
         "flex items-center rounded-thumb font-sans text-[14px] transition-colors",

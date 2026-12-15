@@ -51,9 +51,14 @@ yarn-error.log*
 # vercel
 .vercel
 
+# Supabase CLI connection/cache metadata
+/supabase/.temp/
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts
 
-# Supabase CLI local cache
-supabase/.temp/
+# Generated public offline reader, rebuilt by npm run dev/build
+/public/offline-reader.js
+/public/offline-kit.css
+/public/offline-version.js

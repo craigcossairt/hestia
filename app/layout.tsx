@@ -1,9 +1,11 @@
+import { Measurements } from "@/components/shell/measurements";
 import type { Metadata, Viewport } from "next";
 import { Fraunces, Inter, JetBrains_Mono } from "next/font/google";
-import { Providers } from "@/components/providers";
 import { ServiceWorkerRegister } from "@/components/sw-register";
-import { createClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { getAppearance } from "@/lib/supabase/viewer";
+import { isSupabaseConfigured } from "@/lib/supabase/server";
 import "./globals.css";
+import { OfflineIdentity } from "@/components/shell/offline-identity";
 
 const fraunces = Fraunces({
   variable: "--font-fraunces",
@@ -28,7 +30,7 @@ const jetbrainsMono = JetBrains_Mono({
 
 export const metadata: Metadata = {
   title: "Hestia",
-  description: "A calm meal planner that pairs daily nutrition targets with an AI coach.",
+  description: "A family recipe book, flexible meal planner and shopping list.",
   applicationName: "Hestia",
   appleWebApp: {
     capable: true,
@@ -45,41 +47,37 @@ export const metadata: Metadata = {
   formatDetection: { telephone: false },
 };
 
-export const viewport: Viewport = {
-  themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f6f3ec" },
-    { media: "(prefers-color-scheme: dark)", color: "#1a1814" },
-  ],
-  width: "device-width",
-  initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
-  viewportFit: "cover",
-};
+export async function generateViewport(): Promise<Viewport> {
+  const mode = isSupabaseConfigured() ? (await getAppearance().catch(() => null))?.profile?.theme_mode : null;
+  return {
+    themeColor:
+      mode === "light"
+        ? "#fff8f2"
+        : mode === "dark"
+          ? "#242226"
+          : [
+              { media: "(prefers-color-scheme: light)", color: "#fff8f2" },
+              { media: "(prefers-color-scheme: dark)", color: "#242226" },
+            ],
+    width: "device-width",
+    initialScale: 1,
+    viewportFit: "cover",
+  };
+}
 
-export default async function RootLayout({
-  children,
-}: Readonly<{ children: React.ReactNode }>) {
+export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   // Read appearance preferences from the signed-in user's profile so the
   // theme is correct on the very first paint (no flash on page change).
-  let dark = false;
+  let userId: string | null | undefined;
+  let theme = "system";
   let accent: string | null = null;
   if (isSupabaseConfigured()) {
     try {
-      const supabase = await createClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      const { user, profile: data, knownIdentity } = await getAppearance();
+      if (knownIdentity) userId = user?.id ?? null;
       if (user) {
-        const { data } = await supabase
-          .from("profiles")
-          .select("dark_mode, accent_preset")
-          .eq("id", user.id)
-          .maybeSingle();
-        dark = data?.dark_mode ?? false;
-        accent = data?.accent_preset && data.accent_preset !== "charcoal"
-          ? data.accent_preset
-          : null;
+        theme = data?.theme_mode ?? "system";
+        accent = data?.accent_preset ?? "dusk";
       }
     } catch {
       // Pre-onboarding or unauthenticated — defaults are fine.
@@ -89,12 +87,15 @@ export default async function RootLayout({
   return (
     <html
       lang="en"
-      className={`${fraunces.variable} ${inter.variable} ${jetbrainsMono.variable}${dark ? " dark" : ""}`}
-      data-accent={accent ?? undefined}
+      className={`${fraunces.variable} ${inter.variable} ${jetbrainsMono.variable}`}
+      data-theme={theme}
+      data-accent={accent ?? "dusk"}
     >
       <body className="bg-paper text-ink-2 min-h-full">
-        <Providers>{children}</Providers>
+        {children}
+        {userId !== undefined && <OfflineIdentity userId={userId} />}
         <ServiceWorkerRegister />
+        {userId && <Measurements />}
       </body>
     </html>
   );

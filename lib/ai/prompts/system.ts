@@ -39,3 +39,9 @@ ingredients across the week so a bag of spinach doesn't sit half-used.`;
 export function withBaseSystem(taskPrompt: string): string {
   return `${BASE_SYSTEM}\n\n---\n\n${taskPrompt}`;
 }
+
+export function nutritionModeInstruction(tracking: boolean | undefined): string {
+  return tracking === false
+    ? "Planning-only mode: nutrition tracking is OFF. Focus on household preferences, allergies, available ingredients, practical portions, time and variety. Do not invent calorie or macro targets, assume a weight goal, or suggest eating less to meet a budget. Ignore any old personal target or weight-goal guidance. Recipe nutrition may still be estimated as recipe metadata, but it is not a target for this person."
+    : "Use only explicitly supplied nutrition targets; a missing target means unknown, never zero or an invented default.";
+}

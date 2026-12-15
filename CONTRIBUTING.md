@@ -48,11 +48,14 @@ feedback is honest, and we're all just trying to feed our families.
 
 ## Tests
 
-Vitest covers pure helpers under `lib/**/*.test.ts`. Run `npm test`.
-Hestia is still primarily verified by hand against the README checklist.
-If your PR adds logic that's hard to sanity-check by clicking through the UI
-(date math, unit conversion, SSRF URL guards, program-conflict resolution,
-RLS policies), add a short test next to the file under test.
+Run npm run check (Node 24+) for TypeScript, lint, and Node tests.
+Place focused regression tests in lib/**/*.test.ts; use explicit .ts imports
+for pure helpers. Prefer behavioral tests for dates, unit conversion, retries,
+out-of-order completions, and access boundaries.
+
+The database CI job replays migrations into disposable PostgreSQL with minimal
+Auth/Storage fixtures, then runs scripts/test-integrity.sql and
+scripts/test-library.sql. Never run the test bootstrap on a live database.
 
 ## Database changes
 

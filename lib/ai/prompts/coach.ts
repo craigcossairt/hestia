@@ -7,7 +7,7 @@
 // The Coach voice + universal hard rules live in BASE_SYSTEM (shared across
 // all generators). This file adds chat-specific structure on top.
 
-import { BASE_SYSTEM } from "./system";
+import { BASE_SYSTEM, nutritionModeInstruction } from "./system";
 
 interface FamilyForCoach {
   name: string;
@@ -20,6 +20,7 @@ interface FamilyForCoach {
 }
 
 interface CoachContext {
+  nutrition_tracking?: boolean;
   name?: string | null;
   goal: string | null;
   kcal_target: number | null;
@@ -76,8 +77,9 @@ ${householdAllergyList.length ? `- ALLERGIES IN THIS HOUSEHOLD (NEVER violate, e
 ${householdConditionList.length ? `- Medical context to factor in: ${householdConditionList.join(", ")}. Bias toward food patterns aligned with these (low-glycemic for diabetes, gluten-free for celiac, low-sodium for hypertension, low-FODMAP for IBS). Never replace a clinician — suggest, don't prescribe.` : ""}
 
 Their current state:
+${nutritionModeInstruction(ctx.nutrition_tracking)}
 - Name: ${ctx.name ?? "the user"}
-- Goal: ${ctx.goal ?? "maintain"}
+- Goal: ${ctx.goal ?? "not specified"}
 - Daily targets: ${ctx.kcal_target ?? "—"} kcal, ${ctx.protein_target ?? "—"}g protein, ${ctx.carbs_target ?? "—"}g carbs, ${ctx.fat_target ?? "—"}g fat
 - Dietary preferences: ${ctx.dietary_restrictions.length ? ctx.dietary_restrictions.join(", ") : "none recorded"}
 - Their allergies: ${ctx.allergies?.length ? ctx.allergies.join(", ") : "none recorded"}

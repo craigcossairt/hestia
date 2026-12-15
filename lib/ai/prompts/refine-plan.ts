@@ -5,7 +5,7 @@
 
 import { z } from "zod";
 import { RecipeSchema } from "./recipe";
-import { withBaseSystem } from "./system";
+import { withBaseSystem, nutritionModeInstruction } from "./system";
 import type { FamilyMemberForRecipe } from "./recipe";
 import type { PlanSlot } from "./plan-week";
 
@@ -51,9 +51,7 @@ const AdditionSchema = z
   })
   .refine(
     (a) =>
-      !!a.recipe ||
-      typeof a.is_leftover_of_existing_entry_id === "string" ||
-      typeof a.is_leftover_of_add_index === "number",
+      [a.recipe,a.is_leftover_of_existing_entry_id,a.is_leftover_of_add_index].filter(v=>v!==undefined).length===1,
     {
       message:
         "Each addition must have either a recipe or a leftover reference.",
@@ -98,6 +96,7 @@ interface CurrentPlanEntry {
 }
 
 interface RefinePlanArgs {
+  nutrition_tracking?: boolean;
   user_request: string;
   current_plan: CurrentPlanEntry[];
   week_dates: string[];
@@ -160,6 +159,7 @@ Current plan (entry id | date slot: name):
 ${planLines}
 
 Constraints (still apply to any new meals):
+${nutritionModeInstruction(args.nutrition_tracking)}
 ${args.dietary_restrictions.length ? `- Respect dietary preferences: ${args.dietary_restrictions.join(", ")}.` : ""}
 ${args.household_allergies.length ? `- ALLERGIES — NEVER include: ${args.household_allergies.join(", ")}.` : ""}
 ${args.household_dislikes.length ? `- Avoid these disliked foods when reasonable: ${args.household_dislikes.join(", ")}.` : ""}
@@ -179,6 +179,13 @@ Output rules:
   index of an earlier addition).
 - DO NOT include unchanged meals in either list — those stay as-is.
 - Keep the explanation to one short sentence in the user's voice.
+- This diff cannot resize a recipe. Never delete meals to make portions
+  smaller, or because someone joined or left the household. If the request
+  is only about how many people are eating, return empty remove and add.
+- Do not remove a meal unless the user asked to drop that meal, or you add
+  a replacement for the same date and slot.
+- Never return a remove list that covers most of the plan with an empty
+  add list. Deleting the week is not a portion change.
 
 Common patterns:
 - "Swap X for Y" → remove the old entry, add a new one for the same date+slot.

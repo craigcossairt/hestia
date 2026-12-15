@@ -5,7 +5,7 @@
 
 import { z } from "zod";
 import { RecipeSchema } from "./recipe";
-import { withBaseSystem } from "./system";
+import { withBaseSystem, nutritionModeInstruction } from "./system";
 import type { FamilyMemberForRecipe } from "./recipe";
 
 export type PlanSlot =
@@ -62,12 +62,47 @@ export const PlanMealSchema = z
   });
 
 export const PlanWeekSchema = z.object({
-  meals: z.array(PlanMealSchema).min(1).max(60),
+  meals: z
+    .array(
+      z
+        .object({
+          date: z
+            .string()
+            .regex(/^\d{4}-\d{2}-\d{2}$/)
+            .describe("ISO date (YYYY-MM-DD) of the day this meal lands on."),
+          slot: PlanSlotSchema,
+          recipe: RecipeSchema.optional().describe(
+            "The cooked recipe for this slot. Omit when this slot is a " +
+              "leftover of another meal in the array (use is_leftover_of_index).",
+          ),
+          is_leftover_of_index: z
+            .number()
+            .int()
+            .min(0)
+            .optional()
+            .describe(
+              "When this slot reuses an earlier meal's cook session, set " +
+                "this to that meal's array index (0-based). Omit recipe in " +
+                "that case. Used when the source recipe yields more " +
+                "servings than the household consumes in one sitting.",
+            ),
+        })
+        .refine(
+          (m) => !!m.recipe !== (typeof m.is_leftover_of_index === "number"),
+          {
+            message:
+              "Each meal must have either a recipe or is_leftover_of_index.",
+          },
+        ),
+    )
+    .min(1)
+    .max(60),
 });
 
 export type PlanWeekResult = z.infer<typeof PlanWeekSchema>;
 
 interface PlanWeekArgs {
+  nutrition_tracking?: boolean;
   // ISO YYYY-MM-DD for each day to plan, in order. Drives the date column.
   week_dates: string[];
   // Which slots to fill on each day. Always includes 'dinner'.
@@ -127,6 +162,7 @@ Slots to fill on each day: ${slotsLabel}.
 Already-filled slots to SKIP (do NOT regenerate these): ${filledList}.
 
 Output rules:
+- Use only the listed days and requested slots. If dinner is the only requested slot, do not add breakfast, lunch or extras.
 - One entry per (date, slot) pair you generate. ${args.week_dates.length * args.slots.length - args.existing.length} entries total at most.
 - Each entry: { date, slot, recipe } where the recipe is a full Recipe object.
 - Each recipe MUST include exactly one meal-type tag matching its slot
@@ -137,6 +173,7 @@ Output rules:
 - Honest macros — per-serving, not per-batch.
 
 Constraints:
+${nutritionModeInstruction(args.nutrition_tracking)}
 ${args.dietary_restrictions.length ? `- Respect dietary preferences: ${args.dietary_restrictions.join(", ")}.` : ""}
 ${args.household_allergies.length ? `- ALLERGIES — NEVER include: ${args.household_allergies.join(", ")}. Hard rule across the household.` : ""}
 ${args.household_dislikes.length ? `- Avoid these disliked foods when reasonable: ${args.household_dislikes.join(", ")}.` : ""}

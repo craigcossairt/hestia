@@ -11,34 +11,21 @@ import {
   recalculateRecipeMacros,
   type RecipePatch,
 } from "@/app/(app)/recipes/actions";
-import { StepPhotoControl } from "@/components/recipe/step-photo-control";
-import type { Ingredient, Step } from "@/lib/types/database";
+import { StepPhotoControl } from "./step-photo-control";
+import { newEditableStep } from "@/lib/recipes/editable-step";
+import { quantity } from "@/lib/recipes/amount";
+import { RECIPE_UNIT_OPTIONS } from "@/lib/recipes/quantity";
+import { preparePhoto } from "@/lib/recipes/photo";
+import type { Ingredient, Step, NutritionSource } from "@/lib/types/database";
 import type { ParsedIngredient } from "@/lib/recipes/parse-ingredient-line";
 import {
+  leadingNumber,
   parseIngredientLine,
   parseIngredientPaste,
 } from "@/lib/recipes/parse-ingredient-line";
-import { parseStepTimer } from "@/lib/recipes/parse-step-timer";
-import {
-  combineStepTimer,
-  splitStepTimer,
-} from "@/lib/recipes/step-timer-display";
-import {
-  normalizeIngredients,
-  normalizeSteps,
-  normalizeTips,
-} from "@/lib/recipes/normalize-recipe-form";
-import {
-  newEditableStep,
-  toEditableSteps,
-  type EditableStep,
-} from "@/lib/recipes/editable-step";
-import {
-  formatQuantity,
-  normalizeRecipeUnit,
-  parseQuantityInput,
-  RECIPE_UNIT_OPTIONS,
-} from "@/lib/recipes/quantity";
+import { parseStepTimer, stepTimer } from "@/lib/recipes/parse-step-timer";
+import { combineStepTimer, splitStepTimer } from "@/lib/recipes/step-timer-display";
+import { normalizeIngredients, normalizeSteps, normalizeTips } from "@/lib/recipes/normalize-recipe-form";
 import { cn } from "@/lib/utils";
 
 const COMMON_TAGS = [
@@ -57,46 +44,38 @@ const COMMON_TAGS = [
   "gluten-free",
 ];
 
-const AISLE_OPTIONS = [
-  "produce",
-  "protein",
-  "dairy",
-  "pantry",
-  "frozen",
-  "spices",
-  "bakery",
-] as const;
+const AISLE_OPTIONS = ["produce", "protein", "dairy", "pantry", "frozen", "spices", "bakery"] as const;
 
-function unitSelectOptions(unit: string): string[] {
-  const normalized = unit ? normalizeRecipeUnit(unit) : "";
-  const known = new Set<string>(RECIPE_UNIT_OPTIONS);
-  if (normalized && !known.has(normalized)) {
-    return [normalized, ...RECIPE_UNIT_OPTIONS];
-  }
-  return [...RECIPE_UNIT_OPTIONS];
+function readAmount(raw: string) {
+  const text = raw.trim();
+  if (!text || text === "0") return 0;
+  const parsed = leadingNumber(text);
+  return parsed && !parsed.rest.trim() ? parsed.value : null;
 }
 
 interface InitialRecipe {
   name: string;
   photo_url: string | null;
-  time_min: number;
+  time_min: number | null;
+  nutrition_source: NutritionSource;
+  revision: string;
+  yield_confirmed: boolean;
   prep_min?: number | null;
   cook_min?: number | null;
   servings: number;
-  kcal: number;
-  protein: number;
-  carbs: number;
-  fat: number;
+  kcal: number | null;
+  protein: number | null;
+  carbs: number | null;
+  fat: number | null;
   ingredients: Ingredient[];
   steps: Step[];
   tags: string[];
   tips: string[];
 }
 
-interface FormState extends Omit<InitialRecipe, "steps"> {
-  prep_min: number;
-  cook_min: number;
-  steps: EditableStep[];
+interface FormState extends InitialRecipe {
+  prep_min: number | null;
+  cook_min: number | null;
 }
 
 function buildInitialForm(initial: InitialRecipe): FormState {
@@ -104,41 +83,53 @@ function buildInitialForm(initial: InitialRecipe): FormState {
     ...initial,
     tips: normalizeTips(initial.tips),
     ingredients: normalizeIngredients(initial.ingredients),
-    steps: toEditableSteps(normalizeSteps(initial.steps)),
-    prep_min: initial.prep_min ?? 0,
-    cook_min: initial.cook_min ?? initial.time_min,
+    steps: normalizeSteps(initial.steps),
+    prep_min: initial.prep_min ?? null,
+    cook_min: initial.cook_min ?? null,
   };
 }
 
 interface EditRecipeFormProps {
+  back: string;
   recipeId: string;
   initial: InitialRecipe;
 }
 
-export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
+export function EditRecipeForm({ recipeId, initial, back }: EditRecipeFormProps) {
   const router = useRouter();
   const [form, setForm] = useState<FormState>(() => buildInitialForm(initial));
   const [pending, start] = useTransition();
+  const [changingPhoto, setChangingPhoto] = useState(false);
+  const [photoEdited, setPhotoEdited] = useState(false);
   const [macroPending, startMacro] = useTransition();
   const [status, setStatus] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [qtyDrafts, setQtyDrafts] = useState<Record<number, string>>({});
 
-  const totalMin = form.prep_min + form.cook_min;
+  const totalMin =
+    form.prep_min === initial.prep_min && form.cook_min === initial.cook_min
+      ? form.time_min
+      : form.prep_min === null && form.cook_min === null
+        ? null
+        : (form.prep_min ?? 0) + (form.cook_min ?? 0);
 
   function patch<K extends keyof FormState>(key: K, value: FormState[K]) {
-    setForm((cur) => ({ ...cur, [key]: value }));
+    setForm((cur) => ({
+      ...cur,
+      [key]: value,
+      ...(["kcal", "protein", "carbs", "fat"].includes(key) && cur.nutrition_source === "unknown"
+        ? { nutrition_source: "source" as const }
+        : {}),
+      ...(key === "servings" ? { yield_confirmed: true } : {}),
+    }));
   }
 
-  function mergeParsedIngredient(
-    ing: Ingredient,
-    parsed: ParsedIngredient,
-  ): Ingredient {
+  function mergeParsedIngredient(ing: Ingredient, parsed: ParsedIngredient): Ingredient {
     return {
       ...ing,
-      qty: parsed.qty,
-      unit: parsed.unit,
-      name: parsed.name,
+      ...parsed,
+      qty_max: parsed.qty_max,
+      package_size: parsed.package_size,
       aisle: ing.aisle ?? parsed.aisle,
     };
   }
@@ -153,29 +144,30 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
     });
     setForm((cur) => ({
       ...cur,
-      ingredients: cur.ingredients.map((x, j) =>
-        j === index ? mergeParsedIngredient(x, parsed) : x,
-      ),
+      ingredients: cur.ingredients.map((x, j) => (j === index ? mergeParsedIngredient(x, parsed) : x)),
     }));
   }
 
   function commitQtyDraft(index: number, raw: string) {
+    const parsed = readAmount(raw);
+    if (parsed == null) return;
     setQtyDrafts((prev) => {
       const next = { ...prev };
       delete next[index];
       return next;
     });
-    const parsed = parseQuantityInput(raw);
-    if (parsed == null) return;
     setForm((cur) => ({
       ...cur,
       ingredients: cur.ingredients.map((x, j) =>
-        j === index ? { ...x, qty: parsed } : x,
+        j === index
+          ? { ...x, qty: parsed, amount_kind: parsed > 0 ? "exact" : "unknown", qty_max: undefined }
+          : x,
       ),
     }));
   }
 
   function parseAllIngredients() {
+    setQtyDrafts({});
     setForm((cur) => ({
       ...cur,
       ingredients: cur.ingredients.map((ing) => {
@@ -186,25 +178,18 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
     }));
   }
 
-  function handleIngredientPaste(
-    e: React.ClipboardEvent<HTMLInputElement>,
-    index: number,
-  ) {
+  function handleIngredientPaste(e: React.ClipboardEvent<HTMLInputElement>, index: number) {
     const text = e.clipboardData.getData("text");
     if (!text.includes("\n")) return;
     e.preventDefault();
     const rows = parseIngredientPaste(text);
     if (rows.length === 0) return;
+    setQtyDrafts({});
     setForm((cur) => {
       const next = [...cur.ingredients];
       next[index] = mergeParsedIngredient(next[index], rows[0]);
       for (let i = 1; i < rows.length; i++) {
-        next.splice(index + i, 0, {
-          name: rows[i].name,
-          qty: rows[i].qty,
-          unit: rows[i].unit,
-          aisle: rows[i].aisle,
-        });
+        next.splice(index + i, 0, rows[i]);
       }
       return { ...cur, ingredients: next };
     });
@@ -219,9 +204,7 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
       if (sec == null) return cur;
       return {
         ...cur,
-        steps: cur.steps.map((x, j) =>
-          j === index ? { ...x, timer_sec: sec } : x,
-        ),
+        steps: cur.steps.map((x, j) => (j === index ? { ...x, ...stepTimer(step.text) } : x)),
       };
     });
   }
@@ -233,7 +216,7 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
         if (step.timer_sec != null && step.timer_sec > 0) return step;
         const sec = parseStepTimer(step.text);
         if (sec == null) return step;
-        return { ...step, timer_sec: sec };
+        return { ...step, ...stepTimer(step.text) };
       }),
     }));
   }
@@ -252,23 +235,30 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
       if (!r?.ok) return;
       setForm((cur) => ({
         ...cur,
+        nutrition_source: "estimated",
         kcal: r.kcal ?? cur.kcal,
         protein: r.protein ?? cur.protein,
         carbs: r.carbs ?? cur.carbs,
         fat: r.fat ?? cur.fat,
       }));
-      const cov =
-        r.coverage != null ? ` (${Math.round(r.coverage * 100)}% ingredients matched)` : "";
-      setStatus(`Macros recalculated${cov}.`);
+      const cov = r.coverage != null ? ` (${Math.round(r.coverage * 100)}% ingredients matched)` : "";
+      setStatus(`Estimate ready${cov}. Review it before saving.`);
     });
   }
 
   function save() {
+    if (Object.values(qtyDrafts).some((raw) => readAmount(raw) == null)) {
+      setStatus("Check the amounts. Use a number or a fraction like 1 1/2.");
+      return;
+    }
     setStatus(null);
     const payload: RecipePatch = {
       name: form.name,
-      photo_url: form.photo_url,
-      time_min: totalMin || form.time_min,
+      ...(photoEdited ? { photo_url: form.photo_url } : {}),
+      time_min: totalMin,
+      revision: form.revision,
+      yield_confirmed: form.yield_confirmed,
+      nutrition_source: form.nutrition_source,
       prep_min: form.prep_min,
       cook_min: form.cook_min,
       servings: form.servings,
@@ -282,16 +272,27 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
       tips: form.tips.filter((t) => t.trim()),
     };
     start(async () => {
-      const r = await updateRecipe(recipeId, payload);
-      setStatus(r?.error ? `Error: ${r.error}` : "Saved.");
+      try {
+        const r = await updateRecipe(recipeId, payload);
+        if (r.error) {
+          setStatus("Error · " + r.error);
+          return;
+        }
+        router.push(back);
+      } catch {
+        setStatus("Error · Couldn’t save. Your edits are still here.");
+      }
     });
   }
 
   function doDelete() {
     start(async () => {
-      await deleteRecipe(recipeId);
-      // deleteRecipe redirects to /recipes on the server side; nothing
-      // more to do client-side.
+      try {
+        const result = await deleteRecipe(recipeId, form.revision);
+        if (result?.error) setStatus("Error · " + result.error);
+      } catch {
+        setStatus("Error · Check your connection before trying again.");
+      }
     });
   }
 
@@ -300,17 +301,17 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
       <PhotoEditor
         recipeId={recipeId}
         currentUrl={form.photo_url}
-        onChange={(url) => patch("photo_url", url)}
+        onChanging={setChangingPhoto}
+        onChange={(url, alreadySaved) => {
+          patch("photo_url", url);
+          setPhotoEdited(!alreadySaved);
+        }}
       />
 
       <Card className="p-6 flex flex-col gap-4">
         <Label accent>basics</Label>
         <Field label="Name">
-          <input
-            value={form.name}
-            onChange={(e) => patch("name", e.target.value)}
-            className={inputClass}
-          />
+          <input value={form.name} onChange={(e) => patch("name", e.target.value)} className={inputClass} />
         </Field>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <Field label="Prep (min)">
@@ -318,10 +319,8 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
               type="number"
               min={0}
               max={480}
-              value={form.prep_min}
-              onChange={(e) =>
-                patch("prep_min", Math.max(0, Number(e.target.value) || 0))
-              }
+              value={form.prep_min ?? ""}
+              onChange={(e) => patch("prep_min", e.target.value ? e.target.valueAsNumber : null)}
               className={inputClass}
             />
           </Field>
@@ -330,10 +329,8 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
               type="number"
               min={0}
               max={480}
-              value={form.cook_min}
-              onChange={(e) =>
-                patch("cook_min", Math.max(0, Number(e.target.value) || 0))
-              }
+              value={form.cook_min ?? ""}
+              onChange={(e) => patch("cook_min", e.target.value ? e.target.valueAsNumber : null)}
               className={inputClass}
             />
           </Field>
@@ -341,7 +338,7 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
             <input
               type="number"
               readOnly
-              value={totalMin}
+              value={totalMin ?? ""}
               className={cn(inputClass, "bg-paper-2 text-ink-3 cursor-default")}
               aria-label="Total time in minutes"
             />
@@ -350,13 +347,24 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
             <input
               type="number"
               min={1}
-              max={20}
+              max={100}
               value={form.servings}
               onChange={(e) => patch("servings", Number(e.target.value) || 1)}
               className={inputClass}
             />
           </Field>
         </div>
+        <label className="flex gap-2 items-center min-h-11">
+          <input
+            type="checkbox"
+            checked={form.yield_confirmed}
+            onChange={(e) => patch("yield_confirmed", e.target.checked)}
+          />{" "}
+          I checked that this makes {form.servings} servings
+        </label>
+        <Body dim size="sm">
+          Changes to ingredients, amounts, servings or steps may require another Flow review.
+        </Body>
       </Card>
 
       <Card className="p-6 flex flex-col gap-4">
@@ -364,25 +372,32 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
           <Label accent>macros (per serving)</Label>
           <div className="flex items-center gap-2">
             <Body size="xs" dim className="hidden sm:inline">
-              Edit only when AI / USDA estimates are wrong.
+              Leave missing values blank.
             </Body>
-            <Btn
-              variant="outline"
-              size="sm"
-              onClick={recalcMacros}
-              disabled={macroPending || pending}
-            >
+            <Btn variant="outline" size="sm" onClick={recalcMacros} disabled={macroPending || pending}>
               {macroPending ? "Calculating…" : "Recalculate macros"}
             </Btn>
           </div>
         </div>
-        <div className="grid grid-cols-4 gap-2">
+        <label>
+          Nutrition source{" "}
+          <select
+            className="kitchen-field"
+            value={form.nutrition_source}
+            onChange={(e) => patch("nutrition_source", e.target.value as NutritionSource)}
+          >
+            {["unknown", "source", "estimated", "verified"].map((label) => (
+              <option key={label}>{label}</option>
+            ))}
+          </select>
+        </label>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           <Field label="kcal">
             <input
               type="number"
               min={0}
-              value={form.kcal}
-              onChange={(e) => patch("kcal", Number(e.target.value) || 0)}
+              value={form.kcal ?? ""}
+              onChange={(e) => patch("kcal", e.target.value ? e.target.valueAsNumber : null)}
               className={inputClass}
             />
           </Field>
@@ -390,8 +405,8 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
             <input
               type="number"
               min={0}
-              value={form.protein}
-              onChange={(e) => patch("protein", Number(e.target.value) || 0)}
+              value={form.protein ?? ""}
+              onChange={(e) => patch("protein", e.target.value ? e.target.valueAsNumber : null)}
               className={inputClass}
             />
           </Field>
@@ -399,8 +414,8 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
             <input
               type="number"
               min={0}
-              value={form.carbs}
-              onChange={(e) => patch("carbs", Number(e.target.value) || 0)}
+              value={form.carbs ?? ""}
+              onChange={(e) => patch("carbs", e.target.value ? e.target.valueAsNumber : null)}
               className={inputClass}
             />
           </Field>
@@ -408,8 +423,8 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
             <input
               type="number"
               min={0}
-              value={form.fat}
-              onChange={(e) => patch("fat", Number(e.target.value) || 0)}
+              value={form.fat ?? ""}
+              onChange={(e) => patch("fat", e.target.value ? e.target.valueAsNumber : null)}
               className={inputClass}
             />
           </Field>
@@ -432,7 +447,7 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
               onClick={() =>
                 patch("ingredients", [
                   ...form.ingredients,
-                  { name: "", qty: 1, unit: "each" },
+                  { name: "", qty: 0, unit: "each", amount_kind: "unknown" },
                 ])
               }
               className="text-ink-3 hover:text-ink text-[12px] flex items-center gap-1"
@@ -443,53 +458,67 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
         </div>
         <ul className="flex flex-col gap-2">
           {form.ingredients.map((ing, i) => (
-            <li key={i} className="grid grid-cols-[1fr_82px_100px_100px_28px] gap-2 items-center">
+            <li
+              key={i}
+              className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_44px] sm:grid-cols-[minmax(0,1fr)_70px_90px_100px_44px] gap-2 items-center border-t border-ink-l py-2"
+            >
+              {(ing.section || (ing.amount_kind && ing.amount_kind !== "exact")) && (
+                <span className="col-span-full text-sm text-ink-3">
+                  {ing.section} {ing.amount_kind === "range" ? ing.qty + "–" + ing.qty_max : ing.amount_kind}
+                </span>
+              )}
               <input
+                aria-label={"Ingredient " + (i + 1)}
                 value={ing.name}
                 onChange={(e) =>
                   patch(
                     "ingredients",
-                    form.ingredients.map((x, j) =>
-                      j === i ? { ...x, name: e.target.value } : x,
-                    ),
+                    form.ingredients.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)),
                   )
                 }
                 onBlur={(e) => parseIngredientRow(i, e.target.value)}
                 onPaste={(e) => handleIngredientPaste(e, i)}
                 placeholder="ingredient"
-                className={inputClass}
+                className={cn(inputClass, "col-span-2 sm:col-span-1")}
               />
+              <div>
+                <input
+                  type="text"
+                  aria-label={"Amount " + (i + 1)}
+                  aria-invalid={qtyDrafts[i] !== undefined && readAmount(qtyDrafts[i]) === null}
+                  value={qtyDrafts[i] ?? (ing.qty ? quantity(ing.qty) : "")}
+                  onChange={(e) => setQtyDrafts({ ...qtyDrafts, [i]: e.target.value })}
+                  onBlur={(e) => {
+                    if (qtyDrafts[i] !== undefined) commitQtyDraft(i, e.target.value);
+                  }}
+                  className={inputClass}
+                />
+                {qtyDrafts[i] !== undefined && readAmount(qtyDrafts[i]) === null && (
+                  <p className="text-xs">Use 1 or 1/2</p>
+                )}
+              </div>
+              {i === 0 && (
+                <datalist id="recipe-units">
+                  {RECIPE_UNIT_OPTIONS.map((unit) => (
+                    <option key={unit} value={unit} />
+                  ))}
+                </datalist>
+              )}
               <input
-                value={qtyDrafts[i] ?? formatQuantity(ing.qty)}
-                onChange={(e) =>
-                  setQtyDrafts((prev) => ({ ...prev, [i]: e.target.value }))
-                }
-                onBlur={(e) => commitQtyDraft(i, e.target.value)}
-                placeholder="qty"
-                inputMode="text"
-                className={inputClass}
-              />
-              <select
-                value={normalizeRecipeUnit(ing.unit) || "each"}
+                list="recipe-units"
+                aria-label={"Unit " + (i + 1)}
+                value={ing.unit}
                 onChange={(e) =>
                   patch(
                     "ingredients",
-                    form.ingredients.map((x, j) =>
-                      j === i
-                        ? { ...x, unit: normalizeRecipeUnit(e.target.value) }
-                        : x,
-                    ),
+                    form.ingredients.map((x, j) => (j === i ? { ...x, unit: e.target.value } : x)),
                   )
                 }
+                placeholder="unit"
                 className={inputClass}
-              >
-                {unitSelectOptions(ing.unit).map((u) => (
-                  <option key={u} value={u}>
-                    {u}
-                  </option>
-                ))}
-              </select>
+              />
               <select
+                aria-label={"Aisle " + (i + 1)}
                 value={ing.aisle ?? ""}
                 onChange={(e) =>
                   patch(
@@ -498,9 +527,7 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
                       j === i
                         ? {
                             ...x,
-                            aisle: (e.target.value || undefined) as
-                              | Ingredient["aisle"]
-                              | undefined,
+                            aisle: (e.target.value || undefined) as Ingredient["aisle"] | undefined,
                           }
                         : x,
                     ),
@@ -517,17 +544,55 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
               </select>
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  setQtyDrafts(
+                    Object.fromEntries(
+                      Object.entries(qtyDrafts)
+                        .filter(([key]) => Number(key) !== i)
+                        .map(([key, value]) => [Number(key) > i ? Number(key) - 1 : Number(key), value]),
+                    ),
+                  );
                   patch(
                     "ingredients",
                     form.ingredients.filter((_, j) => j !== i),
-                  )
-                }
-                className="text-ink-3 hover:text-danger p-1 rounded"
-                aria-label="remove ingredient"
+                  );
+                }}
+                className="text-ink-3 hover:text-danger grid place-items-center min-h-11 rounded"
+                aria-label={"Remove ingredient " + (i + 1)}
               >
                 <Trash2 size={14} />
               </button>
+              <div className="col-span-full flex flex-wrap gap-3 text-sm">
+                <label className="flex gap-2 min-h-11 items-center">
+                  <input
+                    type="checkbox"
+                    checked={!!ing.optional}
+                    onChange={(e) =>
+                      patch(
+                        "ingredients",
+                        form.ingredients.map((x, j) => (i === j ? { ...x, optional: e.target.checked } : x)),
+                      )
+                    }
+                  />{" "}
+                  Optional
+                </label>
+                {(ing.package_size || /^(?:jar|can|package|bottle|bag|box)/.test(ing.unit)) && (
+                  <input
+                    aria-label={"Pack size " + (i + 1)}
+                    placeholder="Pack size"
+                    className="kitchen-field"
+                    value={ing.package_size ?? ""}
+                    onChange={(e) =>
+                      patch(
+                        "ingredients",
+                        form.ingredients.map((x, j) =>
+                          i === j ? { ...x, package_size: e.target.value } : x,
+                        ),
+                      )
+                    }
+                  />
+                )}
+              </div>
             </li>
           ))}
         </ul>
@@ -555,37 +620,39 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
         </div>
         <ol className="flex flex-col gap-3">
           {form.steps.map((step, i) => (
-            <li key={step.clientKey} className="flex gap-2 items-start">
+            <li
+              key={step.id ?? ("clientKey" in step ? String(step.clientKey) : i)}
+              className="flex flex-wrap gap-2 items-start"
+            >
               <Mono className="text-ink-3 text-[14px] mt-2 w-7 shrink-0">
                 {String(i + 1).padStart(2, "0")}
               </Mono>
-              <StepPhotoControl
-                recipeId={recipeId}
-                stepIndex={i}
-                photoUrl={step.photo_url}
-                persistImmediately={false}
-                onChange={(url) =>
-                  patch(
-                    "steps",
-                    form.steps.map((x, j) =>
-                      j === i ? { ...x, photo_url: url } : x,
-                    ),
-                  )
-                }
-              />
+              {step.id && (
+                <StepPhotoControl
+                  recipeId={recipeId}
+                  revision={initial.revision}
+                  stepId={step.id}
+                  number={i + 1}
+                  photoUrl={step.photo_url}
+                  disabled={pending}
+                />
+              )}
               <textarea
+                aria-label={"Step " + (i + 1)}
                 value={step.text}
                 onChange={(e) =>
                   patch(
                     "steps",
                     form.steps.map((x, j) =>
-                      j === i ? { ...x, text: e.target.value } : x,
+                      j === i
+                        ? { ...x, text: e.target.value, timer_note: undefined, timer_sec: undefined }
+                        : x,
                     ),
                   )
                 }
                 onBlur={() => parseStepRow(i)}
                 rows={2}
-                className={cn(inputClass, "flex-1 resize-y")}
+                className={cn(inputClass, "flex-auto sm:flex-1 resize-y")}
               />
               <div className="flex gap-1 mt-1 shrink-0">
                 {(() => {
@@ -599,18 +666,14 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
                         aria-label="timer hours"
                         value={hours > 0 ? hours : ""}
                         onChange={(e) => {
-                          const h =
-                            e.target.value === "" ? 0 : Number(e.target.value);
+                          const h = e.target.value === "" ? 0 : Number(e.target.value);
                           patch(
                             "steps",
                             form.steps.map((x, j) =>
                               j === i
                                 ? {
                                     ...x,
-                                    timer_sec: combineStepTimer(
-                                      h,
-                                      splitStepTimer(x.timer_sec).minutes,
-                                    ),
+                                    timer_sec: combineStepTimer(h, splitStepTimer(x.timer_sec).minutes),
                                   }
                                 : x,
                             ),
@@ -626,18 +689,14 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
                         aria-label="timer minutes"
                         value={minutes > 0 ? minutes : ""}
                         onChange={(e) => {
-                          const m =
-                            e.target.value === "" ? 0 : Number(e.target.value);
+                          const m = e.target.value === "" ? 0 : Number(e.target.value);
                           patch(
                             "steps",
                             form.steps.map((x, j) =>
                               j === i
                                 ? {
                                     ...x,
-                                    timer_sec: combineStepTimer(
-                                      splitStepTimer(x.timer_sec).hours,
-                                      m,
-                                    ),
+                                    timer_sec: combineStepTimer(splitStepTimer(x.timer_sec).hours, m),
                                   }
                                 : x,
                             ),
@@ -652,7 +711,10 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
               <button
                 type="button"
                 onClick={() =>
-                  patch("steps", form.steps.filter((_, j) => j !== i))
+                  patch(
+                    "steps",
+                    form.steps.filter((_, j) => j !== i),
+                  )
                 }
                 className="text-ink-3 hover:text-danger p-1 rounded mt-2"
                 aria-label="remove step"
@@ -673,12 +735,7 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
               variant={form.tags.includes(t) ? "fill" : "default"}
               interactive
               onClick={() =>
-                patch(
-                  "tags",
-                  form.tags.includes(t)
-                    ? form.tags.filter((x) => x !== t)
-                    : [...form.tags, t],
-                )
+                patch("tags", form.tags.includes(t) ? form.tags.filter((x) => x !== t) : [...form.tags, t])
               }
             >
               {t}
@@ -739,23 +796,17 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
         ) : null}
       </Card>
 
-      <div className="sticky bottom-4 z-10 flex items-center justify-between gap-3 bg-paper/90 backdrop-blur p-3 rounded-card border border-ink-l/40">
+      <div className="sticky bottom-[calc(5rem+env(safe-area-inset-bottom))] md:bottom-4 z-10 flex flex-wrap items-center justify-between gap-3 bg-paper/90 backdrop-blur p-3 rounded-card border border-ink-l/40">
         <div className="flex items-center gap-3">
-          <Btn variant="primary" onClick={save} disabled={pending}>
+          <Btn variant="primary" onClick={save} disabled={pending || macroPending || changingPhoto}>
             {pending ? "Saving…" : "Save changes"}
           </Btn>
-          <Btn
-            variant="ghost"
-            onClick={() => router.push(`/recipes/${recipeId}`)}
-          >
-            Done
+          <Btn variant="ghost" onClick={() => router.push(back)}>
+            Cancel
           </Btn>
         </div>
         {status ? (
-          <Body
-            size="xs"
-            className={status.startsWith("Error") ? "text-danger" : "text-success"}
-          >
+          <Body size="xs" className={status.startsWith("Error") ? "text-danger" : "text-success"}>
             {status}
           </Body>
         ) : null}
@@ -764,16 +815,16 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
       <Card className="p-5 border-danger/30 flex flex-col gap-3">
         <Label className="text-danger">danger zone</Label>
         <Body size="sm" dim>
-          Deleting a recipe is permanent. Saved-recipe bookmarks and
-          ratings are removed too. Plan entries that reference this
-          recipe will keep their slot but lose the meal.
+          Deleting a recipe permanently removes its versions, scans, private dish photo, bookmarks, ratings
+          and associated batches, including leftovers. Scheduled slots lose the recipe. Saved offline copies
+          on other devices may remain.
         </Body>
         {confirmingDelete ? (
           <div className="flex items-center gap-2">
             <Btn
               variant="primary"
               onClick={doDelete}
-              disabled={pending}
+              disabled={pending || changingPhoto}
               className="!bg-danger !border-danger"
             >
               Yes, delete forever
@@ -783,11 +834,7 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
             </Btn>
           </div>
         ) : (
-          <Btn
-            variant="outline"
-            onClick={() => setConfirmingDelete(true)}
-            className="self-start"
-          >
+          <Btn variant="outline" onClick={() => setConfirmingDelete(true)} className="self-start">
             Delete recipe
           </Btn>
         )}
@@ -797,21 +844,19 @@ export function EditRecipeForm({ recipeId, initial }: EditRecipeFormProps) {
 }
 
 const inputClass =
-  "w-full px-2 py-1.5 rounded-thumb border border-ink-l bg-card text-ink font-sans text-[13px] outline-none focus:border-accent";
+  "w-full min-w-0 min-h-11 px-2 py-1.5 rounded-thumb border border-ink-l bg-card text-ink font-sans text-[13px] outline-none focus:border-accent";
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <label className="flex flex-col gap-1">
-      <span className="font-mono text-[10px] uppercase tracking-wider text-ink-3">
-        {label}
-      </span>
+      <span className="font-mono text-[10px] uppercase tracking-wider text-ink-3">{label}</span>
       {children}
     </label>
   );
 }
 
 // ────────────────────────────────────────────────────────────────────
-// Photo: file upload (Supabase Storage) OR URL paste OR keep current.
+// Photo: private image upload OR URL paste OR keep current.
 // Persists immediately on upload so the form state and the DB stay in
 // sync — the rest of the form's "Save changes" button doesn't gate the
 // photo specifically.
@@ -820,10 +865,12 @@ function PhotoEditor({
   recipeId,
   currentUrl,
   onChange,
+  onChanging,
 }: {
   recipeId: string;
   currentUrl: string | null;
-  onChange: (url: string | null) => void;
+  onChange: (url: string | null, alreadySaved?: boolean) => void;
+  onChanging: (value: boolean) => void;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [uploading, start] = useTransition();
@@ -832,27 +879,22 @@ function PhotoEditor({
 
   function handleFile(file: File) {
     setError(null);
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = reader.result as string;
-      // result is "data:image/jpeg;base64,XXXX". Strip the prefix.
-      const base64 = result.split(",")[1] ?? "";
-      start(async () => {
-        const r = await uploadRecipePhoto({
-          recipeId,
-          filename: file.name,
-          base64,
-          contentType: file.type,
-        });
-        if ("error" in r && r.error) {
-          setError(r.error);
-          return;
-        }
-        if ("url" in r && r.url) onChange(r.url);
-      });
-    };
-    reader.onerror = () => setError("Couldn't read that file.");
-    reader.readAsDataURL(file);
+    onChanging(true);
+    start(async () => {
+      try {
+        const { base64, contentType } = await preparePhoto(file);
+        const r = await uploadRecipePhoto({ recipeId, base64, contentType });
+        if (r.error) setError(r.error);
+        else if (r.url) onChange(r.url, true);
+      } catch (error) {
+        setError(
+          error instanceof Error ? error.message : "Couldn’t upload this photo. Your edits are still here.",
+        );
+      } finally {
+        onChanging(false);
+        if (fileRef.current) fileRef.current.value = "";
+      }
+    });
   }
 
   function applyUrl() {
@@ -860,7 +902,7 @@ function PhotoEditor({
     const trimmed = urlInput.trim();
     if (!trimmed) return;
     try {
-      new URL(trimmed); // validate
+      if (!/^https?:$/.test(new URL(trimmed).protocol)) throw new Error("Invalid link");
     } catch {
       setError("That doesn't look like a URL.");
       return;
@@ -879,25 +921,21 @@ function PhotoEditor({
           </Body>
         ) : null}
       </div>
-      <div className="flex gap-4 items-start">
+      <div className="flex flex-wrap gap-4 items-start">
         <div className="w-32 h-32 shrink-0 rounded-card overflow-hidden border border-ink-l bg-paper-2 flex items-center justify-center">
           {currentUrl ? (
             // Plain <img> rather than next/image so non-allowlisted hosts
             // (Pexels, Wikimedia Commons, user uploads) just work.
             // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={currentUrl}
-              alt="recipe photo"
-              className="w-full h-full object-cover"
-            />
+            <img src={currentUrl} alt="recipe photo" className="w-full h-full object-cover" />
           ) : (
             <ImageIcon size={28} className="text-ink-3" />
           )}
         </div>
-        <div className="flex-1 flex flex-col gap-3 min-w-0">
+        <fieldset disabled={uploading} className="flex-1 flex flex-col gap-3 min-w-[min(100%,15rem)]">
           <div className="flex flex-col gap-1">
             <Body size="xs" dim>
-              Upload a new photo
+              Choose a private photo to save immediately
             </Body>
             <input
               ref={fileRef}
@@ -910,12 +948,7 @@ function PhotoEditor({
                 e.target.value = ""; // allow re-upload of same file
               }}
             />
-            <Btn
-              variant="outline"
-              size="sm"
-              onClick={() => fileRef.current?.click()}
-              disabled={uploading}
-            >
+            <Btn variant="outline" size="sm" onClick={() => fileRef.current?.click()} disabled={uploading}>
               <span className="inline-flex items-center gap-1.5">
                 <Upload size={14} />
                 {uploading ? "Uploading…" : "Choose file"}
@@ -942,12 +975,12 @@ function PhotoEditor({
             <button
               type="button"
               onClick={() => onChange(null)}
-              className="self-start text-ink-3 hover:text-danger text-[12px]"
+              className="self-start text-ink-3 hover:text-danger min-h-11 text-sm"
             >
               Remove photo
             </button>
           ) : null}
-        </div>
+        </fieldset>
       </div>
     </Card>
   );

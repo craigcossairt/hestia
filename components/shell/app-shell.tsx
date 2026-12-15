@@ -8,14 +8,15 @@ import { cn } from "@/lib/utils";
 interface AppShellProps {
   children: React.ReactNode;
   user: { name: string | null; email: string } | null;
-  initialDark: boolean;
+  theme: import("@/lib/types/database").ThemeMode;
+  pinInventory: boolean;
 }
 
-export function AppShell({ children, user, initialDark }: AppShellProps) {
+export function AppShell({ children, user, theme, pinInventory }: AppShellProps) {
   const collapsed = useUi((s) => s.sidebarCollapsed);
   return (
-    <div className="min-h-screen">
-      <Sidebar user={user} initialDark={initialDark} />
+    <div className="min-h-screen app-shell">
+      <Sidebar user={user} theme={theme} />
       <main
         className={cn(
           "pb-24 md:pb-12 min-h-screen transition-[margin-left] duration-200",
@@ -24,7 +25,7 @@ export function AppShell({ children, user, initialDark }: AppShellProps) {
       >
         {children}
       </main>
-      <TabBar initialDark={initialDark} />
+      <TabBar theme={theme} pinInventory={pinInventory} />
     </div>
   );
 }

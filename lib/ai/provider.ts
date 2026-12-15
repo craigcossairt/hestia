@@ -285,6 +285,12 @@ export function getModel(role: ModelRole): LanguageModel {
 
 // Image generation model, or null if the configured provider doesn't ship
 // one. Use with `experimental_generateImage` from the AI SDK.
+export function getImageGenerationParams(): { aspectRatio: "1:1" } | { size: "1024x1024" } {
+  return currentProvider() === "xai" || getImageModelId()?.includes("grok-imagine")
+    ? { aspectRatio: "1:1" }
+    : { size: "1024x1024" };
+}
+
 export function getImageModel(): ImageModel | null {
   const name = getImageModelId();
   if (!name) return null;

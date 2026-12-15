@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { H, Body, Btn, Label, Mono, Bar } from "@/components/ds";
+import { Body, Btn, Label, Mono, Bar } from "@/components/ds";
 import { createClient } from "@/lib/supabase/server";
 
 export default async function ResultPage() {
@@ -13,11 +13,12 @@ export default async function ResultPage() {
   const { data: profile } = await supabase
     .from("profiles")
     .select(
-      "name, kcal_target, protein_target, carbs_target, fat_target, goal",
+      "name, kcal_target, protein_target, carbs_target, fat_target, goal, nutrition_tracking, onboarded_at",
     )
     .eq("id", user.id)
     .maybeSingle();
 
+  if (profile?.nutrition_tracking === false && profile.onboarded_at) redirect("/today");
   if (!profile?.kcal_target) {
     redirect("/onboard");
   }
@@ -27,6 +28,7 @@ export default async function ResultPage() {
     .select("body")
     .eq("user_id", user.id)
     .eq("kind", "blueprint")
+    .gte("created_at", profile.onboarded_at ?? "1970-01-01")
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();

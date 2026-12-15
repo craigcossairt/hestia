@@ -4,13 +4,15 @@ export default function manifest(): MetadataRoute.Manifest {
   return {
     name: "Hestia",
     short_name: "Hestia",
-    description:
-      "A calm meal planner that pairs daily nutrition targets with an AI coach.",
+    description: "A family recipe book, flexible meal planner and shopping list.",
     start_url: "/",
     display: "standalone",
-    orientation: "portrait",
-    background_color: "#f6f3ec",
-    theme_color: "#1a1a1a",
+    background_color: "#fff8f2",
+    theme_color: "#242226",
+    shortcuts: [
+      { name: "Saved recipes", url: "/offline-cook.html" },
+      { name: "Saved list", url: "/offline-shopping.html" },
+    ],
     categories: ["food", "health", "lifestyle", "productivity"],
     icons: [
       // Auto-served from app/icon.png and app/apple-icon.png

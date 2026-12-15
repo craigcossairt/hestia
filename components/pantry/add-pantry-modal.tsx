@@ -17,7 +17,8 @@ import {
   addPantryItem,
   bulkAddPantryItems,
 } from "@/app/(app)/inventory/actions";
-import { BarcodeScanner } from "./barcode-scanner";
+import dynamic from "next/dynamic";
+const BarcodeScanner = dynamic(() => import("./barcode-scanner").then((m) => m.BarcodeScanner), { ssr: false, loading: () => <p role="status">Loading scanner...</p> });
 import { cn } from "@/lib/utils";
 import { quickAddsForLocation } from "@/lib/inventory/quick-adds";
 import type { PantryLocation } from "@/lib/types/database";
@@ -118,6 +119,9 @@ function ManualMode({
   defaultLocation: PantryLocation;
   onSaved: () => void;
 }) {
+  const [pack,setPack]=useState("");
+  const [expiresOn, setExpiresOn] = useState("");
+  const [status, setStatus] = useState("");
   const [name, setName] = useState("");
   const [qty, setQty] = useState("1");
   const [unit, setUnit] = useState("each");
@@ -135,13 +139,17 @@ function ManualMode({
     start(async () => {
       const result = await addPantryItem({
         name: finalName,
-        qty: Number(qty) || 1,
+        expires_on: expiresOn || null,
+        qty: Number(qty),
+        package_size:pack||null,
         unit,
         location,
       });
       if (result?.error) setError(result.error);
       else {
         setName("");
+        setExpiresOn("");setPack("");
+        setStatus(`Added ${finalName}.`);
         onSaved();
       }
     });
@@ -180,7 +188,7 @@ function ManualMode({
         />
         <select
           value={unit}
-          onChange={(e) => setUnit(e.target.value)}
+          onChange={(e) => {setUnit(e.target.value);setPack("");}}
           className="px-2 py-2 rounded-thumb border border-ink-l bg-card text-ink font-mono text-[12px] outline-none focus:border-accent"
         >
           {[
@@ -197,7 +205,7 @@ function ManualMode({
             "can",
             "box",
             "bag",
-            "bottle",
+            "bottle","jar","carton","package","fl oz","pint","qt","gallon","clove","slice","bunch",
           ].map((u) => (
             <option key={u}>{u}</option>
           ))}
@@ -216,6 +224,14 @@ function ManualMode({
           </Chip>
         ))}
       </div>
+      {["can","box","bag","bottle","jar","carton","package"].includes(unit)&&<label className="grid gap-1 text-sm">Size of each {unit} (optional)
+        <input className="kitchen-field" value={pack} onChange={e=>setPack(e.target.value)} placeholder="e.g. 14 oz" maxLength={60}/>
+      </label>}
+      <label className="flex flex-col gap-1 text-sm">Use-by date (optional)
+        <input type="date" value={expiresOn} onChange={(event) => setExpiresOn(event.target.value)} disabled={pending}
+          className="px-3 py-2 rounded-thumb border border-ink-l bg-card text-ink" />
+      </label>
+      {status && <Body role="status" size="sm">{status}</Body>}
       {error ? <Body size="sm" className="text-danger">{error}</Body> : null}
       <div className="flex gap-2">
         <Btn variant="primary" onClick={save} disabled={pending}>
@@ -496,7 +512,8 @@ function BarcodeMode({ onSaved }: { onSaved: () => void }) {
 // any "save as PDF" download). Dynamic import keeps the 300KB+ bundle out
 // of every page visit — only loaded when the user actually picks a PDF.
 //
-// Worker config: pdfjs-dist v5 needs a separate worker file. Pointing
+// Use the compatibility build for browsers without the newest typed-array APIs.
+// PDF.js needs a matching worker file. Pointing
 // at unpkg avoids having to bundle/serve the worker through Next, at
 // the cost of a one-time fetch when the user uploads their first PDF.
 // Acceptable for a personal-use app — the worker file is ~1MB and
@@ -505,33 +522,37 @@ function BarcodeMode({ onSaved }: { onSaved: () => void }) {
 // Returns null if the PDF has no text layer (scanned PDFs / image-only),
 // so the caller can give the user actionable advice ("save as image").
 async function extractPdfText(file: File): Promise<string | null> {
-  const pdfjs = await import("pdfjs-dist");
+  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
   if (!pdfjs.GlobalWorkerOptions.workerSrc) {
-    pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
+    pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/legacy/build/pdf.worker.min.mjs`;
   }
   const buffer = await file.arrayBuffer();
   const loadingTask = pdfjs.getDocument({
     data: new Uint8Array(buffer),
   });
-  const pdf = await loadingTask.promise;
+  try {
+    const pdf = await loadingTask.promise;
 
-  const pages: string[] = [];
-  for (let i = 1; i <= pdf.numPages; i++) {
-    const page = await pdf.getPage(i);
-    const content = await page.getTextContent();
-    const text = content.items
-      .map((item) => ("str" in item ? item.str : ""))
-      .join(" ")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (text) pages.push(text);
+    const pages: string[] = [];
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const content = await page.getTextContent();
+      const text = content.items
+        .map((item) => ("str" in item ? item.str : ""))
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (text) pages.push(text);
+    }
+    const joined = pages.join("\n").trim();
+    // Heuristic: a scanned PDF either yields nothing or a few stray
+    // characters from header garbage. Anything under 40 chars is almost
+    // certainly missing the real receipt body.
+    if (joined.length < 40) return null;
+    return joined;
+  } finally {
+    await loadingTask.destroy();
   }
-  const joined = pages.join("\n").trim();
-  // Heuristic: a scanned PDF either yields nothing or a few stray
-  // characters from header garbage. Anything under 40 chars is almost
-  // certainly missing the real receipt body.
-  if (joined.length < 40) return null;
-  return joined;
 }
 
 function ReceiptMode({ onSaved }: { onSaved: () => void }) {

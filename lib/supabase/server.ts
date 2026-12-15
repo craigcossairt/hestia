@@ -1,5 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
+import { AuthError } from "@supabase/supabase-js";
+import { isEmailAllowed } from "@/lib/auth/allowlist";
 
 export function isSupabaseConfigured(): boolean {
   return Boolean(
@@ -10,7 +12,7 @@ export function isSupabaseConfigured(): boolean {
 
 export async function createClient() {
   const cookieStore = await cookies();
-  return createServerClient(
+  const client = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
     {
@@ -30,4 +32,13 @@ export async function createClient() {
       },
     },
   );
+  const getUser = client.auth.getUser.bind(client.auth);
+  client.auth.getUser = async (...args: Parameters<typeof getUser>) => {
+    const result = await getUser(...args);
+    if (result.data.user && !isEmailAllowed(result.data.user.email)) {
+      return { data: { user: null }, error: new AuthError("This household is private.", 403) };
+    }
+    return result;
+  };
+  return client;
 }

@@ -5,21 +5,17 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Icon } from "@/components/ds";
 import { Drawer } from "@/components/ds/drawer";
-import { signOut } from "@/app/(auth)/login/actions";
+import { LogoutForm } from "@/components/shell/logout-form";
 import { ThemeToggle } from "./theme-toggle";
-import {
-  PRIMARY_NAV,
-  SECONDARY_NAV,
-  MORE_SHEET_HREFS,
-  type NavItem,
-} from "./nav-items";
+import { PRIMARY_NAV, MOBILE_MORE, type NavItem } from "./nav-items";
 import { cn } from "@/lib/utils";
 
 interface TabBarProps {
-  initialDark: boolean;
+  pinInventory: boolean;
+  theme: import("@/lib/types/database").ThemeMode;
 }
 
-export function TabBar({ initialDark }: TabBarProps) {
+export function TabBar({ theme, pinInventory }: TabBarProps) {
   const pathname = usePathname();
   const [moreOpen, setMoreOpen] = useState(false);
 
@@ -34,17 +30,22 @@ export function TabBar({ initialDark }: TabBarProps) {
     setMoreOpen(false);
   }, [pathname]);
 
-  const moreActive = MORE_SHEET_HREFS.some(
+  const primary = pinInventory
+    ? PRIMARY_NAV.map((item) => (item.href === "/recipes" ? MOBILE_MORE[0] : item))
+    : PRIMARY_NAV;
+  const other = pinInventory ? [PRIMARY_NAV[1], ...MOBILE_MORE.slice(1)] : MOBILE_MORE;
+  const moreActive = [...other.map((i) => i.href), "/me"].some(
     (h) => pathname === h || pathname.startsWith(`${h}/`),
   );
 
   return (
     <>
       <nav
+        aria-label="Main"
         className="md:hidden fixed bottom-0 left-0 right-0 z-30 grid grid-cols-5 bg-card border-t border-ink-l"
         style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
       >
-        {PRIMARY_NAV.map((item) => (
+        {primary.map((item) => (
           <TabLink key={item.href} item={item} pathname={pathname} />
         ))}
         <button
@@ -52,23 +53,22 @@ export function TabBar({ initialDark }: TabBarProps) {
           onClick={() => setMoreOpen(true)}
           aria-haspopup="dialog"
           aria-expanded={moreOpen}
-          aria-label="More — Recipes, Coach, Programs, Family, Stats, Profile"
+          aria-label={`More — ${other.map((i) => i.label).join(", ")}, Profile`}
           className={cn(
             "flex flex-col items-center justify-center gap-1 py-2.5 transition-colors",
             moreActive || moreOpen ? "text-ink" : "text-ink-3",
           )}
         >
           <Icon name="more" size={20} />
-          <span className="text-[10px] font-mono uppercase tracking-wider">
-            More
-          </span>
+          <span className="text-[12px] font-sans font-medium">More</span>
         </button>
       </nav>
 
-      <Drawer open={moreOpen} onClose={() => setMoreOpen(false)} side="bottom">
+      <Drawer open={moreOpen} onClose={() => setMoreOpen(false)} side="bottom" title="More navigation">
         <MoreSheetContent
+          items={other}
           pathname={pathname}
-          initialDark={initialDark}
+          theme={theme}
           onClose={() => setMoreOpen(false)}
         />
       </Drawer>
@@ -81,26 +81,29 @@ function TabLink({ item, pathname }: { item: NavItem; pathname: string }) {
   return (
     <Link
       href={item.href}
+      aria-current={active ? "page" : undefined}
       className={cn(
-        "flex flex-col items-center justify-center gap-1 py-2.5 transition-colors",
-        active ? "text-ink" : "text-ink-3",
+        "relative flex flex-col items-center justify-center gap-1 py-2.5 transition-colors",
+        active
+          ? "text-ink after:absolute after:top-0 after:h-1 after:w-9 after:rounded-b-full after:bg-action"
+          : "text-ink-3",
       )}
     >
       <Icon name={item.icon} size={20} />
-      <span className="text-[10px] font-mono uppercase tracking-wider">
-        {item.label}
-      </span>
+      <span className="text-[12px] font-sans font-medium">{item.label}</span>
     </Link>
   );
 }
 
 function MoreSheetContent({
+  items,
   pathname,
-  initialDark,
+  theme,
   onClose,
 }: {
+  items: NavItem[];
   pathname: string;
-  initialDark: boolean;
+  theme: import("@/lib/types/database").ThemeMode;
   onClose: () => void;
 }) {
   return (
@@ -109,23 +112,14 @@ function MoreSheetContent({
       <div className="self-center w-10 h-1 rounded-full bg-ink-l mb-3" />
 
       <div className="px-1 mb-1">
-        <span className="text-ink-3 text-[10px] font-mono uppercase tracking-wider">
-          Library
-        </span>
+        <span className="text-ink-3 text-[12px] font-sans font-medium">Library</span>
       </div>
-      {SECONDARY_NAV.map((item) => (
-        <SheetLink
-          key={item.href}
-          item={item}
-          pathname={pathname}
-          onSelect={onClose}
-        />
+      {items.map((item) => (
+        <SheetLink key={item.href} item={item} pathname={pathname} onSelect={onClose} />
       ))}
 
       <div className="px-1 mt-4 mb-1">
-        <span className="text-ink-3 text-[10px] font-mono uppercase tracking-wider">
-          Account
-        </span>
+        <span className="text-ink-3 text-[12px] font-sans font-medium">Account</span>
       </div>
       <SheetLink
         item={{ href: "/me", label: "Profile", icon: "user" }}
@@ -134,8 +128,8 @@ function MoreSheetContent({
       />
 
       <div className="flex items-center justify-between mt-4 pt-3 border-t border-ink-l/50">
-        <ThemeToggle initialDark={initialDark} />
-        <form action={signOut}>
+        <ThemeToggle theme={theme} />
+        <LogoutForm>
           <button
             type="submit"
             className="flex items-center gap-2 px-3 h-9 rounded-thumb text-ink-3 hover:text-danger hover:bg-paper-3 transition-colors text-[13px] font-sans"
@@ -143,25 +137,18 @@ function MoreSheetContent({
             <Icon name="logout" size={16} />
             <span>Sign out</span>
           </button>
-        </form>
+        </LogoutForm>
       </div>
     </div>
   );
 }
 
-function SheetLink({
-  item,
-  pathname,
-  onSelect,
-}: {
-  item: NavItem;
-  pathname: string;
-  onSelect: () => void;
-}) {
+function SheetLink({ item, pathname, onSelect }: { item: NavItem; pathname: string; onSelect: () => void }) {
   const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
   return (
     <Link
       href={item.href}
+      aria-current={active ? "page" : undefined}
       onClick={onSelect}
       className={cn(
         "flex items-center gap-3 px-3 py-3 rounded-thumb font-sans text-[15px] transition-colors",

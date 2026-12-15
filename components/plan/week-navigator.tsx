@@ -3,37 +3,22 @@
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Calendar } from "lucide-react";
+import { addDays, mondayOfWeek } from "@/lib/dates";
 import { Mono } from "@/components/ds";
 
 interface WeekNavigatorProps {
   // YYYY-MM-DD of the Monday that starts the week being viewed.
   weekStart: string;
+  currentMonday: string;
 }
 
 const RANGE_FMT = new Intl.DateTimeFormat("en-US", {
+  timeZone: "UTC",
   month: "short",
   day: "numeric",
 });
 
-function shiftDays(date: string, deltaDays: number): string {
-  const d = new Date(`${date}T00:00:00`);
-  d.setDate(d.getDate() + deltaDays);
-  return d.toISOString().slice(0, 10);
-}
-
-function snapToMonday(dateStr: string): string {
-  const d = new Date(`${dateStr}T00:00:00`);
-  const day = d.getDay(); // 0=Sun, 1=Mon, …
-  const diff = day === 0 ? -6 : 1 - day;
-  d.setDate(d.getDate() + diff);
-  return d.toISOString().slice(0, 10);
-}
-
-function thisMonday(): string {
-  return snapToMonday(new Date().toISOString().slice(0, 10));
-}
-
-export function WeekNavigator({ weekStart }: WeekNavigatorProps) {
+export function WeekNavigator({ weekStart, currentMonday }: WeekNavigatorProps) {
   const router = useRouter();
   const pathname = usePathname();
   const search = useSearchParams();
@@ -58,25 +43,24 @@ export function WeekNavigator({ weekStart }: WeekNavigatorProps) {
 
   function goToWeek(monday: string) {
     const params = new URLSearchParams(search?.toString());
-    if (monday === thisMonday()) params.delete("week");
+    if (monday === currentMonday) params.delete("week");
     else params.set("week", monday);
     const qs = params.toString();
     router.push(qs ? `${pathname}?${qs}` : pathname);
   }
 
-  const start = new Date(`${weekStart}T00:00:00`);
-  const end = new Date(start);
-  end.setDate(start.getDate() + 6);
-  const isCurrent = weekStart === thisMonday();
+  const start = new Date(weekStart);
+  const end = new Date(addDays(weekStart, 6));
+  const isCurrent = weekStart === currentMonday;
   const range = `${RANGE_FMT.format(start)} – ${RANGE_FMT.format(end)}`;
 
   return (
     <div className="flex items-center gap-1.5">
       <button
         type="button"
-        onClick={() => goToWeek(shiftDays(weekStart, -7))}
+        onClick={() => goToWeek(addDays(weekStart, -7))}
         aria-label="Previous week"
-        className="w-7 h-7 flex items-center justify-center rounded-thumb text-ink-3 hover:text-ink hover:bg-paper-2 transition-colors"
+        className="w-11 h-11 flex items-center justify-center rounded-thumb text-ink-3 hover:text-ink hover:bg-paper-2 transition-colors"
       >
         <ChevronLeft size={14} strokeWidth={1.6} />
       </button>
@@ -85,7 +69,7 @@ export function WeekNavigator({ weekStart }: WeekNavigatorProps) {
           type="button"
           onClick={() => setPickerOpen((v) => !v)}
           aria-label="Pick a week"
-          className="flex items-center gap-1.5 px-2 py-1 rounded-thumb hover:bg-paper-2 transition-colors"
+          className="min-h-11 flex items-center gap-1.5 px-2 py-1 rounded-thumb hover:bg-paper-2 transition-colors"
         >
           <Calendar size={12} strokeWidth={1.6} className="text-ink-3" />
           <span className="font-mono text-[10.5px] uppercase tracking-[1.4px] text-ink-3">
@@ -97,10 +81,11 @@ export function WeekNavigator({ weekStart }: WeekNavigatorProps) {
           <div className="absolute z-50 mt-1 right-0 p-3 rounded-thumb border border-ink-l bg-card shadow-[var(--shadow-2)] flex flex-col gap-2">
             <input
               type="date"
+              aria-label="Choose any date in the week"
               value={weekStart}
               onChange={(e) => {
                 if (e.target.value) {
-                  goToWeek(snapToMonday(e.target.value));
+                  goToWeek(mondayOfWeek(e.target.value));
                   setPickerOpen(false);
                 }
               }}
@@ -109,7 +94,7 @@ export function WeekNavigator({ weekStart }: WeekNavigatorProps) {
             <button
               type="button"
               onClick={() => {
-                goToWeek(thisMonday());
+                goToWeek(currentMonday);
                 setPickerOpen(false);
               }}
               className="text-ink-2 hover:text-ink font-sans text-[12.5px] text-left px-2 py-1 rounded-thumb hover:bg-paper-2"
@@ -121,9 +106,9 @@ export function WeekNavigator({ weekStart }: WeekNavigatorProps) {
       </div>
       <button
         type="button"
-        onClick={() => goToWeek(shiftDays(weekStart, 7))}
+        onClick={() => goToWeek(addDays(weekStart, 7))}
         aria-label="Next week"
-        className="w-7 h-7 flex items-center justify-center rounded-thumb text-ink-3 hover:text-ink hover:bg-paper-2 transition-colors"
+        className="w-11 h-11 flex items-center justify-center rounded-thumb text-ink-3 hover:text-ink hover:bg-paper-2 transition-colors"
       >
         <ChevronRight size={14} strokeWidth={1.6} />
       </button>

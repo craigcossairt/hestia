@@ -1,193 +1,109 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { secondsLeft, settleCookTimers, toggleCookTimer } from "./cook-timers";
+import type { NamedTimer, Session } from "./cooking-session";
+import type { Action } from "./flow";
 
-const STORAGE_PREFIX = "hestia:cook-timer:";
-
-interface StoredTimer {
-  endsAt: number;
-  durationSec: number;
-  stepIndex: number;
-}
-
-function storageKey(recipeId: string) {
-  return `${STORAGE_PREFIX}${recipeId}`;
-}
-
-function readStored(recipeId: string): StoredTimer | null {
-  if (typeof sessionStorage === "undefined") return null;
+async function notify(tag: string, name: string) {
+  if ("vibrate" in navigator) navigator.vibrate([200, 100, 200]);
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
   try {
-    const raw = sessionStorage.getItem(storageKey(recipeId));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as StoredTimer;
-    if (
-      typeof parsed.endsAt !== "number" ||
-      typeof parsed.durationSec !== "number" ||
-      typeof parsed.stepIndex !== "number"
-    ) {
-      return null;
-    }
-    return parsed;
+    const registration = await navigator.serviceWorker?.getRegistration();
+    if (registration) await registration.showNotification("Timer finished", { body: name, tag });
+    else new Notification("Timer finished", { body: name, tag });
   } catch {
-    return null;
+    /* The timer stays visible until dismissed. */
   }
 }
-
-function writeStored(recipeId: string, data: StoredTimer | null) {
-  if (typeof sessionStorage === "undefined") return;
-  try {
-    const key = storageKey(recipeId);
-    if (data == null) {
-      sessionStorage.removeItem(key);
-    } else {
-      sessionStorage.setItem(key, JSON.stringify(data));
-    }
-  } catch {
-    // Private mode / quota — timer still works in-memory.
-  }
-}
-
-function notifyTimerComplete() {
-  if (typeof navigator !== "undefined" && "vibrate" in navigator) {
-    navigator.vibrate([200, 100, 200]);
-  }
-  if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-    new Notification("Timer finished", { body: "Your cook timer is done." });
-  }
-}
-
-export interface UseCookTimerOptions {
-  recipeId: string;
-  stepIndex: number;
-  /** Timer length for the current step, or null if no timer. */
-  timerSec: number | null | undefined;
-}
-
-/**
- * Deadline-based cook timer that survives screen lock and tab backgrounding.
- * Persists active timers in sessionStorage so navigation within cook mode
- * does not reset a running countdown.
- */
-export function useCookTimer({
-  recipeId,
-  stepIndex,
-  timerSec,
-}: UseCookTimerOptions) {
-  const [remaining, setRemaining] = useState<number | null>(null);
-  const [running, setRunning] = useState(false);
-  const endsAtRef = useRef<number | null>(null);
-  const notifiedRef = useRef(false);
-
-  const syncFromDeadline = useCallback(() => {
-    const endsAt = endsAtRef.current;
-    if (endsAt == null) return;
-    const left = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
-    setRemaining(left);
-    if (left <= 0) {
-      endsAtRef.current = null;
-      setRunning(false);
-      writeStored(recipeId, null);
-      if (!notifiedRef.current) {
-        notifiedRef.current = true;
-        notifyTimerComplete();
-      }
-    }
-  }, [recipeId]);
-
-  // Restore or load timer when step / duration changes.
+export function useCookTimer(session: Session, patch: (next: Partial<Session>) => void) {
+  const [time, setTime] = useState(0);
+  const notified = useRef(new Set<string>());
+  const active = session.timers.some((t) => t.endsAt && t.endsAt > time);
   useEffect(() => {
-    notifiedRef.current = false;
-    const duration = timerSec ?? null;
-    if (duration == null || duration <= 0) {
-      endsAtRef.current = null;
-      setRemaining(null);
-      setRunning(false);
-      return;
-    }
-
-    const stored = readStored(recipeId);
-    if (stored && stored.stepIndex === stepIndex && stored.durationSec === duration) {
-      const left = Math.max(0, Math.ceil((stored.endsAt - Date.now()) / 1000));
-      if (left > 0) {
-        endsAtRef.current = stored.endsAt;
-        setRemaining(left);
-        setRunning(true);
-        return;
-      }
-      writeStored(recipeId, null);
-    }
-
-    endsAtRef.current = null;
-    setRemaining(duration);
-    setRunning(false);
-  }, [recipeId, stepIndex, timerSec]);
-
-  // Tick + resync when tab becomes visible again (screen unlock).
-  useEffect(() => {
-    if (!running || endsAtRef.current == null) return;
-
-    syncFromDeadline();
-    const interval = setInterval(syncFromDeadline, 250);
-
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") syncFromDeadline();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-
+    if (!active) return;
+    const tick = () => setTime(Date.now());
+    tick();
+    const interval = setInterval(tick, 500);
+    document.addEventListener("visibilitychange", tick);
     return () => {
       clearInterval(interval);
-      document.removeEventListener("visibilitychange", onVisibility);
+      document.removeEventListener("visibilitychange", tick);
     };
-  }, [running, syncFromDeadline]);
-
-  const toggle = useCallback(() => {
-    if (remaining == null || remaining <= 0) return;
-
-    if (running) {
-      const left = endsAtRef.current
-        ? Math.max(0, Math.ceil((endsAtRef.current - Date.now()) / 1000))
-        : remaining;
-      endsAtRef.current = null;
-      setRemaining(left);
-      setRunning(false);
-      writeStored(recipeId, null);
-      return;
+  }, [active]);
+  useEffect(() => {
+    const settled = settleCookTimers(session.timers, time);
+    if (settled === session.timers) return;
+    for (const timer of session.timers) {
+      const tag = session.requestId + timer.stepId + timer.endsAt;
+      if (timer.endsAt && timer.endsAt <= time && !notified.current.has(tag)) {
+        notified.current.add(tag);
+        void notify(tag, session.recipe.name + " · " + timer.name);
+      }
     }
-
-    notifiedRef.current = false;
-    const sec = endsAtRef.current
-      ? Math.max(0, Math.ceil((endsAtRef.current - Date.now()) / 1000))
-      : remaining;
-    if (sec <= 0) return;
-
-    const endsAt = Date.now() + sec * 1000;
-    endsAtRef.current = endsAt;
-    setRemaining(sec);
-    setRunning(true);
-    writeStored(recipeId, {
-      endsAt,
-      durationSec: timerSec ?? sec,
-      stepIndex,
-    });
-
-    if (typeof Notification !== "undefined" && Notification.permission === "default") {
+    patch({ timers: settled });
+  }, [session.timers, session.requestId, session.recipe.name, time, patch]);
+  function toggle(action: Action, seconds = action.step.timer_sec || 0) {
+    const now = Date.now();
+    const current = session.timers.find((t) => t.stepId === action.id);
+    const others = session.timers.filter((t) => t.stepId !== action.id);
+    const [updated] = toggleCookTimer(
+      current ? [current] : [],
+      action.number - 1,
+      current?.durationSec ?? seconds,
+      now,
+    );
+    if (!updated) return;
+    const timer: NamedTimer = {
+      ...updated,
+      stepId: action.id,
+      name: action.title || "Step " + action.number,
+    };
+    patch({ timers: [...others, timer].sort((a, b) => a.stepIndex - b.stepIndex) });
+    setTime(now);
+    if (typeof Notification !== "undefined" && Notification.permission === "default")
       Notification.requestPermission().catch(() => {});
-    }
-  }, [remaining, running, recipeId, stepIndex, timerSec]);
-
-  const reset = useCallback(() => {
-    endsAtRef.current = null;
-    notifiedRef.current = false;
-    writeStored(recipeId, null);
-    const duration = timerSec ?? null;
-    if (duration == null || duration <= 0) {
-      setRemaining(null);
-      setRunning(false);
-      return;
-    }
-    setRemaining(duration);
-    setRunning(false);
-  }, [recipeId, timerSec]);
-
-  return { remaining, running, toggle, reset };
+  }
+  return {
+    toggle,
+    reset: (id: string) => patch({ timers: session.timers.filter((t) => t.stepId !== id) }),
+    timers: session.timers.map((t) => ({
+      ...t,
+      remaining: secondsLeft(t, time || session.updatedAt),
+      running: t.endsAt !== null,
+    })),
+  };
+}
+export function useKeepAwake(enabled: boolean) {
+  const [status, setStatus] = useState<"off" | "on" | "unavailable">("off");
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false,
+      lock: WakeLockSentinel | undefined;
+    const acquire = async () => {
+      if (document.visibilityState !== "visible" || (lock && !lock.released)) return;
+      try {
+        const next = await navigator.wakeLock.request("screen");
+        if (cancelled) {
+          await next.release();
+          return;
+        }
+        lock = next;
+        setStatus("on");
+        lock.addEventListener("release", () => {
+          if (!cancelled) setStatus("off");
+        });
+      } catch {
+        if (!cancelled) setStatus("unavailable");
+      }
+    };
+    void acquire();
+    document.addEventListener("visibilitychange", acquire);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", acquire);
+      void lock?.release();
+    };
+  }, [enabled]);
+  return enabled ? status : "off";
 }

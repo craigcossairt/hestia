@@ -1,86 +1,75 @@
-// Hestia service worker — minimal offline + speed cache.
-//
-// Strategy:
-//   - Same-origin GET HTML  → network-first, fallback to cache, then offline.html
-//   - Same-origin GET static (_next/static, fonts, manifest, icons)
-//                             → cache-first (immutable URLs)
-//   - Same-origin GET API    → network-only (no offline action support)
-//   - Cross-origin           → network-only
-//
-// Cache name is versioned so a deploy invalidates everything.
-
-const VERSION = "v3";
-const STATIC_CACHE = `hestia-static-${VERSION}`;
-const PAGES_CACHE = `hestia-pages-${VERSION}`;
-
-const PRECACHE_URLS = ["/", "/login", "/manifest.webmanifest", "/icon", "/apple-icon"];
-
+// Cache only public static assets. Private snapshots stay in the signed-in
+// account’s browser storage and are removed on sign-out.
+importScripts("/offline-version.js");
+const CACHE = "hestia-public-" + self.hestiaOfflineVersion;
+const PUBLIC_FILES = [
+  "/offline-shopping.html",
+  "/offline-shopping.js",
+  "/offline-shopping-store.js",
+  "/offline-cook.html",
+  "/offline-reader.js",
+  "/offline-kit.css",
+  "/offline-appearance.js",
+  "/icon.png",
+  "/apple-icon.png",
+];
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
-      .open(PAGES_CACHE)
-      .then((cache) => cache.addAll(PRECACHE_URLS).catch(() => undefined))
+      .open(CACHE)
+      .then((cache) => cache.addAll(PUBLIC_FILES))
       .then(() => self.skipWaiting()),
   );
 });
-
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
       const keys = await caches.keys();
       await Promise.all(
-        keys
-          .filter((k) => !k.endsWith(VERSION))
-          .map((k) => caches.delete(k)),
+        keys.filter((key) => key.startsWith("hestia-") && key !== CACHE).map((key) => caches.delete(key)),
       );
       await self.clients.claim();
     })(),
   );
 });
-
+self.addEventListener("message", (event) => {
+  if (event.data?.type === "check-reader" && event.ports[0]) {
+    event.waitUntil(
+      (async () => {
+        const cache = await caches.open(CACHE);
+        const copies = await Promise.all(PUBLIC_FILES.map((url) => cache.match(url)));
+        event.ports[0].postMessage(copies.every(Boolean));
+      })(),
+    );
+  }
+});
 self.addEventListener("fetch", (event) => {
-  const { request } = event;
-  if (request.method !== "GET") return;
-
+  const request = event.request;
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
-
-  // API routes are never offline-safe.
-  if (url.pathname.startsWith("/api/")) return;
-
-  // Static assets: cache-first
-  if (
-    url.pathname.startsWith("/_next/static/") ||
-    url.pathname.startsWith("/_next/image") ||
-    url.pathname === "/manifest.webmanifest" ||
-    url.pathname === "/icon" ||
-    url.pathname === "/apple-icon" ||
-    url.pathname.startsWith("/favicon")
-  ) {
+  if (request.method !== "GET" || url.origin !== self.location.origin) return;
+  if (PUBLIC_FILES.includes(url.pathname) || url.pathname.startsWith("/_next/static/")) {
     event.respondWith(
-      caches.match(request).then(
-        (cached) =>
-          cached ||
-          fetch(request)
-            .then((res) => {
-              const copy = res.clone();
-              caches.open(STATIC_CACHE).then((c) => c.put(request, copy));
-              return res;
-            })
-            .catch(() => cached || Response.error()),
-      ),
+      (async () => {
+        const cache = await caches.open(CACHE);
+        // The reader is a versioned set. A network refresh of individual
+        // files would mix the new HTML with an older bundle when offline.
+        const hit = await cache.match(PUBLIC_FILES.includes(url.pathname) ? url.pathname : request);
+        if (hit) return hit;
+        const response = await fetch(request);
+        if (response.ok && !response.redirected) await cache.put(request, response.clone());
+        return response;
+      })(),
     );
     return;
   }
-
-  // Pages: network-first, fallback to cached version
-  event.respondWith(
-    fetch(request)
-      .then((res) => {
-        const copy = res.clone();
-        caches.open(PAGES_CACHE).then((c) => c.put(request, copy));
-        return res;
-      })
-      .catch(() => caches.match(request).then((cached) => cached || caches.match("/"))),
-  );
+  if (request.mode === "navigate") {
+    const fallback = url.pathname === "/shop" ? "/offline-shopping.html" : "/offline-cook.html";
+    event.respondWith(
+      fetch(request).catch(
+        async () =>
+          (await caches.match(fallback)) ||
+          new Response("Offline. Reconnect to open Hestia.", { headers: { "Content-Type": "text/plain" } }),
+      ),
+    );
+  }
 });

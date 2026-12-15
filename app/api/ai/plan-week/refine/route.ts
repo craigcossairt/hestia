@@ -1,3 +1,6 @@
+import { selectDiners, conflicts } from "@/lib/recipes/diners";
+import { addDays, dateInTimeZone, isCalendarDate, mondayOfWeek, normalizeTimeZone } from "@/lib/dates";
+import { nutritionContext } from "@/lib/ai/nutrition-context";
 import { type NextRequest } from "next/server";
 import { streamObject } from "ai";
 import { createClient } from "@/lib/supabase/server";
@@ -12,8 +15,8 @@ import {
   PlanRefinementSchema,
   refinePlanPrompt,
 } from "@/lib/ai/prompts/refine-plan";
+import { parseHouseholdChange } from "@/lib/plans/household-rescale";
 import { buildProgramContext } from "@/lib/programs";
-import { startOfWeek, isValidDate } from "@/lib/dates/week";
 import type { FamilyMember } from "@/lib/family";
 import type { PlanSlot } from "@/lib/ai/prompts/plan-week";
 
@@ -34,6 +37,15 @@ export async function POST(req: NextRequest) {
       { status: 400, headers: { "Content-Type": "application/json" } },
     );
   }
+  if (parseHouseholdChange(body.user_request)) {
+    return new Response(
+      JSON.stringify({
+        error:
+          "Changing the household resizes the recipes already on the plan. It does not replace those meals.",
+      }),
+      { status: 400, headers: { "Content-Type": "application/json" } },
+    );
+  }
 
   const supabase = await createClient();
   const {
@@ -49,30 +61,26 @@ export async function POST(req: NextRequest) {
   const quota = await checkAiQuota(supabase, user.id);
   if (!quota.ok && quota.response) return quota.response;
 
-  const requestedWeek =
-    body.week_start && isValidDate(body.week_start)
-      ? new Date(`${body.week_start}T00:00:00`)
-      : new Date();
-  const start = startOfWeek(requestedWeek);
-  const dates = Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(start);
-    d.setDate(start.getDate() + i);
-    return d.toISOString().slice(0, 10);
-  });
-
-  const [{ data: profile }, { data: pantry }, { data: planRows }] =
-    await Promise.all([
-      supabase
+  const { data: profile } = await supabase
         .from("profiles")
         .select(
-          "goal, protein_target, dietary_restrictions, allergies, disliked_foods, medical_conditions, active_programs, family_json",
+          "nutrition_tracking, timezone, goal, protein_target, dietary_restrictions, allergies, disliked_foods, medical_conditions, active_programs, family_json",
         )
         .eq("id", user.id)
-        .maybeSingle(),
+        .maybeSingle();
+
+  const requestedWeek = body.week_start && isCalendarDate(body.week_start)
+    ? body.week_start
+    : dateInTimeZone(new Date(), normalizeTimeZone(profile?.timezone));
+  const start = mondayOfWeek(requestedWeek);
+  const dates = Array.from({ length: 7 }, (_, index) => addDays(start, index));
+
+  const [{ data: pantry }, { data: planRows }] =
+    await Promise.all([
       supabase
         .from("pantry_items")
         .select("name")
-        .eq("user_id", user.id)
+        .eq("user_id", user.id).gt("qty",0).or("expires_at.is.null,expires_at.gte.now")
         .limit(60),
       supabase
         .from("meal_plan_entries")
@@ -87,6 +95,8 @@ export async function POST(req: NextRequest) {
   const userProgramIds =
     ((profile as { active_programs?: string[] | null } | null)
       ?.active_programs) ?? [];
+  if (!profile) return Response.json({ error:"Household settings unavailable." },{ status:503 });
+  const diners = selectDiners(profile);
   const family = (
     (profile as { family_json?: FamilyMember[] | null } | null)?.family_json ??
     []
@@ -153,13 +163,12 @@ export async function POST(req: NextRequest) {
       user_request: body.user_request.trim(),
       current_plan: currentPlan,
       week_dates: dates,
-      goal: profile?.goal ?? null,
-      protein_target: profile?.protein_target ?? null,
-      dietary_restrictions: profile?.dietary_restrictions ?? [],
+      ...nutritionContext(profile),
+      dietary_restrictions: diners.dietary_restrictions,
       household_allergies: householdAllergies,
       household_dislikes: householdDislikes,
       household_medical: householdMedical,
-      pantry_hints: (pantry ?? []).map((p: { name: string }) => p.name),
+      pantry_hints: (pantry ?? []).map((p: { name: string }) => p.name).filter(name => !conflicts(name,diners).length),
       household_size: 1 + family.length,
       active_program_context: programContext,
       family: family.map((f) => ({

@@ -4,6 +4,9 @@ import { generateText } from "ai";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getModel } from "@/lib/ai/provider";
 import { insightPrompt } from "@/lib/ai/prompts/insight";
+import { isEmailAllowed } from "@/lib/auth/allowlist";
+import { dateInTimeZone, dayBoundsUtc, normalizeTimeZone } from "@/lib/dates";
+import { nutritionContext } from "@/lib/ai/nutrition-context";
 
 export const maxDuration = 60;
 export const runtime = "nodejs";
@@ -35,14 +38,12 @@ export async function GET(req: NextRequest) {
   }
 
   const admin = createAdminClient();
-  const todayDate = new Date().toISOString().slice(0, 10);
-  const todayStart = `${todayDate}T00:00:00`;
 
   // Pull every onboarded user.
   const { data: profiles, error: profilesErr } = await admin
     .from("profiles")
     .select(
-      "id, name, goal, kcal_target, protein_target, dietary_restrictions",
+      "id, name, goal, kcal_target, protein_target, dietary_restrictions, timezone, nutrition_tracking",
     )
     .not("onboarded_at", "is", null);
   if (profilesErr) {
@@ -56,6 +57,8 @@ export async function GET(req: NextRequest) {
     kcal_target: number | null;
     protein_target: number | null;
     dietary_restrictions: string[];
+    timezone: string;
+    nutrition_tracking: boolean;
   };
   let model;
   try {
@@ -70,10 +73,17 @@ export async function GET(req: NextRequest) {
   const results: Array<{ user_id: string; status: string; error?: string }> = [];
 
   for (const profile of (profiles ?? []) as Profile[]) {
-    if (!profile.kcal_target) {
-      results.push({ user_id: profile.id, status: "skipped:no_target" });
-      continue;
+    if (process.env.SIGNUP_ALLOWLIST?.trim()) {
+      const { data, error } = await admin.auth.admin.getUserById(profile.id);
+      if (error || !data.user || !isEmailAllowed(data.user.email)) {
+        results.push({ user_id: profile.id, status: "skipped:not_allowed" });
+        continue;
+      }
     }
+    const timezone = normalizeTimeZone(profile.timezone);
+    const bounds = dayBoundsUtc(dateInTimeZone(new Date(), timezone), timezone);
+    const todayStart = bounds.start;
+    const nutrition = nutritionContext(profile);
 
     // Skip if today already has a daily_spot insight.
     const { data: existing } = await admin
@@ -82,6 +92,7 @@ export async function GET(req: NextRequest) {
       .eq("user_id", profile.id)
       .eq("kind", "daily_spot")
       .gte("created_at", todayStart)
+      .lt("created_at", bounds.end)
       .limit(1)
       .maybeSingle();
     if (existing) {
@@ -96,8 +107,9 @@ export async function GET(req: NextRequest) {
         .select("custom_name, kcal, protein, recipes:recipe_id(name)")
         .eq("user_id", profile.id)
         .gte("logged_at", todayStart)
-        .order("logged_at", { ascending: false })
-        .limit(8),
+        .lt("logged_at", bounds.end)
+        .is("family_member_id", null)
+        .order("logged_at", { ascending: false }),
       admin
         .from("pantry_items")
         .select("name, expires_at")
@@ -118,7 +130,7 @@ export async function GET(req: NextRequest) {
     };
     const recentMeals = ((logs ?? []) as unknown as LogRow[])
       .map((l) => l.recipes?.name ?? l.custom_name ?? "")
-      .filter(Boolean);
+      .filter(Boolean).slice(0, 6);
     const totals = ((logs ?? []) as unknown as LogRow[]).reduce(
       (acc, l) => ({
         kcal: acc.kcal + (l.kcal ?? 0),
@@ -135,11 +147,12 @@ export async function GET(req: NextRequest) {
         model,
         prompt: insightPrompt({
           name: profile.name,
-          goal: profile.goal ?? "maintain",
-          kcalTarget: profile.kcal_target,
-          kcalLoggedToday: totals.kcal,
-          proteinTarget: profile.protein_target ?? 0,
-          proteinLoggedToday: totals.protein,
+          nutrition_tracking: nutrition.nutrition_tracking,
+          goal: nutrition.goal,
+          kcalTarget: nutrition.kcal_target,
+          kcalLoggedToday: ((logs ?? []) as unknown as LogRow[]).some((log) => log.kcal == null) ? null : totals.kcal,
+          proteinTarget: nutrition.protein_target,
+          proteinLoggedToday: ((logs ?? []) as unknown as LogRow[]).some((log) => log.protein == null) ? null : totals.protein,
           recentMeals,
           pantryHighlights,
         }),

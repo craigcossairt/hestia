@@ -21,6 +21,7 @@ export function OptionCard({
   return (
     <button
       type="button"
+      aria-pressed={selected}
       onClick={onSelect}
       className={cn(
         "w-full text-left p-4 rounded-card border transition-all flex items-center gap-3",

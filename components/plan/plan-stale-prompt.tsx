@@ -1,11 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Wand2 } from "lucide-react";
 import { Dialog, H, Body, Btn } from "@/components/ds";
 import { dismissPlanStaleHint } from "@/app/actions/plan-stale-hint";
+import { rescaleUpcomingPlan } from "@/app/actions/rescale-household-plan";
 import { recomputeTargets } from "@/app/(app)/me/actions";
+import { parseHouseholdChange } from "@/lib/plans/household-rescale";
 import type { PlanStaleHint } from "@/lib/plans/staleness";
 
 interface PlanStalePromptProps {
@@ -19,27 +21,55 @@ interface PlanStalePromptProps {
 // upcoming planned meals.
 //
 // Two paths:
-// 1. "Update plans" → deep-links to /plan?refine={reason} which the
-//    RefinePlanForm reads to auto-open the existing refine modal with
-//    a pre-filled prompt.
-// 2. Optional checkbox "Also recompute my daily targets" — only shown
-//    when hint.offerTargetRecompute is set. Used for body-data edits
-//    and program changes where the macro budget might genuinely shift.
-//    Runs the recompute *before* the navigate so the new plan refines
+// 1. Household add/remove → resize the recipes already on the plan.
+//    The refine model can only delete meals or insert new ones, so sending
+//    "X was removed from the household" through it wiped the week.
+// 2. Everything else → deep-link to /plan?refine={reason}, which
+//    RefinePlanForm reads to auto-open the refine modal.
+//    Optional checkbox "Also recompute my daily targets" when
+//    hint.offerTargetRecompute is set (body-data edits, program changes).
+//    The recompute runs before the navigate so the new plan refines
 //    against the new targets.
 export function PlanStalePrompt({ hint }: PlanStalePromptProps) {
   const router = useRouter();
   const [open, setOpen] = useState(true);
   const [recompute, setRecompute] = useState(false);
   const [pending, setPending] = useState(false);
+  const [summary, setSummary] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const started = useRef(false);
+  const householdChange = parseHouseholdChange(hint.reason);
 
   function dismiss() {
     setOpen(false);
     void dismissPlanStaleHint();
   }
 
+  function viewPlan() {
+    void dismissPlanStaleHint();
+    router.push("/plan");
+    setOpen(false);
+  }
+
   async function update() {
+    if (started.current) return;
+    started.current = true;
     setPending(true);
+    setError(null);
+
+    if (householdChange) {
+      const result = await rescaleUpcomingPlan(hint.reason);
+      if ("error" in result) {
+        started.current = false;
+        setPending(false);
+        setError(result.error);
+        return;
+      }
+      setSummary(result.summary);
+      setPending(false);
+      return;
+    }
+
     void dismissPlanStaleHint();
     if (recompute && hint.offerTargetRecompute) {
       const r = await recomputeTargets();
@@ -59,14 +89,25 @@ export function PlanStalePrompt({ hint }: PlanStalePromptProps) {
     <Dialog open={open} onClose={dismiss} size="sm">
       <div className="p-6 flex flex-col gap-4">
         <H size="md" as="h2">
-          Update upcoming plans?
+          {summary ? "Portions updated." : "Update upcoming plans?"}
         </H>
-        <Body>
-          {hint.reason}. You have{" "}
-          <strong>{hint.upcomingCount}</strong> upcoming planned{" "}
-          {meal} that may need adjusting.
-        </Body>
-        {hint.offerTargetRecompute ? (
+        {summary ? (
+          <Body>{summary}</Body>
+        ) : (
+          <Body>
+            {hint.reason}. You have <strong>{hint.upcomingCount}</strong>{" "}
+            upcoming planned {meal}.{" "}
+            {householdChange
+              ? "Those meals stay on the calendar. Hestia resizes each recipe for the household you have now."
+              : "They may need adjusting."}
+          </Body>
+        )}
+        {error ? (
+          <Body size="sm" className="text-danger">
+            {error}
+          </Body>
+        ) : null}
+        {!summary && hint.offerTargetRecompute ? (
           <label className="flex items-center gap-2 cursor-pointer select-none">
             <input
               type="checkbox"
@@ -79,17 +120,27 @@ export function PlanStalePrompt({ hint }: PlanStalePromptProps) {
           </label>
         ) : null}
         <div className="flex gap-2 justify-end">
-          <Btn variant="outline" onClick={dismiss} disabled={pending}>
-            Not now
-          </Btn>
-          <Btn variant="primary" onClick={update} disabled={pending}>
-            <Wand2 size={14} strokeWidth={1.5} />
-            {pending
-              ? recompute
-                ? "Recomputing…"
-                : "Updating…"
-              : "Update plans"}
-          </Btn>
+          {summary ? (
+            <Btn variant="primary" onClick={viewPlan}>
+              View plan
+            </Btn>
+          ) : (
+            <>
+              <Btn variant="outline" onClick={dismiss} disabled={pending}>
+                Not now
+              </Btn>
+              <Btn variant="primary" onClick={update} disabled={pending}>
+                <Wand2 size={14} strokeWidth={1.5} />
+                {pending
+                  ? recompute
+                    ? "Recomputing…"
+                    : "Updating…"
+                  : householdChange
+                    ? "Update portions"
+                    : "Update plans"}
+              </Btn>
+            </>
+          )}
         </div>
       </div>
     </Dialog>

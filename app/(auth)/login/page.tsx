@@ -56,6 +56,7 @@ export default function LoginPage() {
             <input
               type="text"
               name="token"
+              aria-label="Sign-in code"
               required
               inputMode="numeric"
               autoComplete="one-time-code"
@@ -89,6 +90,7 @@ export default function LoginPage() {
             <input
               type="email"
               name="email"
+              aria-label="Email address"
               required
               autoComplete="email"
               placeholder="you@example.com"

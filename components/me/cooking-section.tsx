@@ -44,12 +44,12 @@ export function CookingSection({ initialAutoDecrement }: CookingSectionProps) {
       <label className="flex items-start justify-between gap-4 cursor-pointer">
         <div className="flex flex-col gap-1 min-w-0">
           <Body size="sm" className="text-ink">
-            Auto-decrement inventory after cooking
+            Track ingredients when recording cooking
           </Body>
           <Body size="xs" dim>
-            When you mark a recipe as eaten, Hestia subtracts matching
-            ingredients from your inventory. Skipped if a unit doesn&apos;t
-            match (you&apos;ll see those on the shopping list).
+            When you save a cooked batch, Hestia subtracts matching ingredients
+            once, using compatible units. Unmatched quantities are shown for
+            manual review. Mark eaten only logs nutrition and uses cooked portions.
           </Body>
         </div>
         <ToggleSwitch
@@ -80,13 +80,13 @@ function ToggleSwitch({
       onClick={() => onChange(!checked)}
       className={`mt-0.5 relative shrink-0 w-10 h-6 rounded-full border-2 transition-colors disabled:opacity-50 ${
         checked
-          ? "bg-accent border-accent"
+          ? "bg-action border-accent"
           : "bg-ink-l/50 border-ink-3 hover:bg-ink-l"
       }`}
     >
       <span
         className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full shadow-[var(--shadow-1)] transition-transform ${
-          checked ? "bg-card translate-x-4" : "bg-paper translate-x-0"
+          checked ? "bg-action-ink translate-x-4" : "bg-paper translate-x-0"
         }`}
       />
     </button>

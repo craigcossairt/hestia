@@ -25,9 +25,7 @@ export type WeekPreviewStreamPart = {
   error?: unknown;
 };
 
-export function weekPlanTextDeltaText(
-  part: WeekPreviewStreamPart,
-): string | null {
+export function weekPlanTextDeltaText(part: WeekPreviewStreamPart): string | null {
   if (part.type !== "text-delta") return null;
   if (typeof part.text === "string" && part.text.length > 0) return part.text;
   if (typeof part.delta === "string" && part.delta.length > 0) {
@@ -43,66 +41,35 @@ export function createWeekPlanJsonGate(): {
   push(chunk: string): string;
   complete: boolean;
 } {
-  let raw = "";
-  let emitted = 0;
-  let complete = false;
-
+  let depth = 0,
+    inString = false,
+    escaped = false,
+    complete = false;
   return {
     get complete() {
       return complete;
     },
-    push(chunk: string): string {
-      if (complete || chunk.length === 0) return "";
-      raw += chunk;
-      const json = stripToJsonObject(raw);
-      if (json == null) return "";
-      const sliced = sliceJsonObject(json);
-      const out = sliced.text.slice(emitted);
-      emitted = sliced.text.length;
-      complete = sliced.complete;
-      return out;
+    push(chunk: string) {
+      if (complete) return "";
+      const start = depth === 0 ? chunk.indexOf("{") : 0;
+      if (start < 0) return "";
+      // Inspect each character once, including when an escape crosses chunks.
+      for (let i = start; i < chunk.length; i++) {
+        const ch = chunk[i];
+        if (inString) {
+          if (escaped) escaped = false;
+          else if (ch === "\\") escaped = true;
+          else if (ch === '"') inString = false;
+        } else if (ch === '"') inString = true;
+        else if (ch === "{") depth++;
+        else if (ch === "}" && --depth === 0) {
+          complete = true;
+          return chunk.slice(start, i + 1);
+        }
+      }
+      return chunk.slice(start);
     },
   };
-}
-
-function stripToJsonObject(raw: string): string | null {
-  const unfenced = raw.replace(/^\s*```(?:json)?\s*/i, "");
-  const start = unfenced.indexOf("{");
-  if (start < 0) return null;
-  return unfenced.slice(start);
-}
-
-function sliceJsonObject(source: string): { text: string; complete: boolean } {
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let i = 0; i < source.length; i++) {
-    const ch = source[i];
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (ch === "\\") {
-        escaped = true;
-        continue;
-      }
-      if (ch === '"') inString = false;
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-      continue;
-    }
-    if (ch === "{") depth += 1;
-    else if (ch === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        return { text: source.slice(0, i + 1), complete: true };
-      }
-    }
-  }
-  return { text: source, complete: false };
 }
 
 function statusCodeOf(error: unknown): number | undefined {
@@ -123,11 +90,7 @@ function rawErrorText(error: unknown): string | null {
   return null;
 }
 
-export function weekPlanModelErrorMessage(
-  error: unknown,
-  modelId?: string,
-  provider?: string,
-): string {
+export function weekPlanModelErrorMessage(error: unknown, modelId?: string, provider?: string): string {
   const raw = rawErrorText(error);
   if (statusCodeOf(error) === 410 || (raw != null && isGoneWeekPlanError(raw))) {
     return goneWeekPlanMessage(modelId, provider);
@@ -159,12 +122,9 @@ export async function weekPlanTextStreamResponse(args: {
         model: args.modelId,
         provider: args.provider,
         statusCode:
-          value.error &&
-          typeof value.error === "object" &&
-          "statusCode" in value.error
+          value.error && typeof value.error === "object" && "statusCode" in value.error
             ? (value.error as { statusCode: unknown }).statusCode
             : undefined,
-        error: value.error,
       });
       break;
     }
@@ -198,7 +158,7 @@ export async function weekPlanTextStreamResponse(args: {
             const { done, value } = await iterator.next();
             if (done) break;
             if (value.type === "error" || value.type === "abort") {
-              console.error("plan-week/preview model error", value.error);
+              console.error("plan-week/preview model error", statusCodeOf(value.error));
               break;
             }
             const delta = weekPlanTextDeltaText(value);
@@ -212,7 +172,7 @@ export async function weekPlanTextStreamResponse(args: {
         }
         controller.close();
       } catch (err) {
-        console.error("plan-week/preview stream", err);
+        console.error("plan-week/preview stream interrupted");
         controller.error(err);
       }
     },

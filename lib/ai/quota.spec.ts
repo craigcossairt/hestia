@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   _getDailyLimitForTests,
@@ -14,24 +14,36 @@ function mockSupabase(rpcImpl: () => { data: unknown; error: unknown }) {
 }
 
 describe("quota helpers", () => {
+  beforeEach(() => {
+    vi.stubEnv("AI_PROVIDER", "xai");
+    vi.stubEnv("XAI_API_KEY", "test-only");
+  });
+
+  it("leaves the quota untouched if there is no model configured", async () => {
+    vi.stubEnv("XAI_API_KEY", "");
+    const supabase = mockSupabase(() => ({ data: 1, error: null }));
+    expect((await checkAiQuota(supabase, "user-1")).response?.status).toBe(503);
+    expect(supabase.rpc).not.toHaveBeenCalled();
+  });
   afterEach(() => {
     vi.unstubAllEnvs();
   });
 
-  it("honours AI_QUOTA_FAIL_CLOSED overrides", () => {
+  it("only honours a quota override outside production", () => {
+    vi.stubEnv("NODE_ENV", "development");
     vi.stubEnv("AI_QUOTA_FAIL_CLOSED", "true");
     expect(_shouldFailClosedForTests()).toBe(true);
     vi.stubEnv("AI_QUOTA_FAIL_CLOSED", "false");
     expect(_shouldFailClosedForTests()).toBe(false);
   });
 
-  it("defaults to fail-closed in production", () => {
+  it("defaults to fail-closed without an explicit development override", () => {
     vi.stubEnv("AI_QUOTA_FAIL_CLOSED", "");
     delete process.env.AI_QUOTA_FAIL_CLOSED;
     vi.stubEnv("NODE_ENV", "production");
     expect(_shouldFailClosedForTests()).toBe(true);
     vi.stubEnv("NODE_ENV", "development");
-    expect(_shouldFailClosedForTests()).toBe(false);
+    expect(_shouldFailClosedForTests()).toBe(true);
   });
 
   it("parses AI_DAILY_LIMIT_PER_USER", () => {
@@ -40,7 +52,8 @@ describe("quota helpers", () => {
   });
 
   it("fails closed on RPC error in production", async () => {
-    vi.stubEnv("AI_QUOTA_FAIL_CLOSED", "true");
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("AI_QUOTA_FAIL_CLOSED", "false");
     vi.stubEnv("AI_DAILY_LIMIT_PER_USER", "100");
     const supabase = mockSupabase(() => ({
       data: null,
@@ -51,7 +64,8 @@ describe("quota helpers", () => {
     expect(result.response?.status).toBe(503);
   });
 
-  it("fails open on RPC error when explicitly configured", async () => {
+  it("allows an explicit local test override on RPC failure", async () => {
+    vi.stubEnv("NODE_ENV", "development");
     vi.stubEnv("AI_QUOTA_FAIL_CLOSED", "false");
     const supabase = mockSupabase(() => ({
       data: null,

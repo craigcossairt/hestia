@@ -1,9 +1,11 @@
+import { nutritionContext } from "@/lib/ai/nutrition-context";
 import { NextResponse, type NextRequest } from "next/server";
 import { generateObject } from "ai";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { checkAiQuota } from "@/lib/ai/quota";
-import { getModel } from "@/lib/ai/provider";
+import { getModel, getProviderOptions } from "@/lib/ai/provider";
+import { selectDiners, conflicts, suggestionConflicts } from "@/lib/recipes/diners";
 import { SundayPrepSchema, sundayPrepPrompt } from "@/lib/ai/prompts/sunday-prep";
 
 export const maxDuration = 30;
@@ -25,34 +27,52 @@ export async function POST(req: NextRequest) {
   } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const quota = await checkAiQuota(supabase, user.id);
-  if (!quota.ok && quota.response) return quota.response;
-
   const [{ data: profile }, { data: pantry }] = await Promise.all([
     supabase
       .from("profiles")
-      .select("goal, protein_target, dietary_restrictions")
+      .select("nutrition_tracking, goal, protein_target, dietary_restrictions, allergies, family_json")
       .eq("id", user.id)
       .maybeSingle(),
-    supabase.from("pantry_items").select("name").eq("user_id", user.id).limit(40),
+    supabase
+      .from("pantry_items")
+      .select("name")
+      .eq("user_id", user.id)
+      .gt("qty", 0)
+      .or("expires_at.is.null,expires_at.gte.now")
+      .limit(40),
   ]);
 
   try {
+    if (!profile)
+      return NextResponse.json({ error: "Unable to read household exclusions." }, { status: 503 });
+    const diners = selectDiners(profile);
+    const model = getModel("fast");
+    const quota = await checkAiQuota(supabase, user.id);
+    if (!quota.ok && quota.response) return quota.response;
     const { object } = await generateObject({
-      model: getModel("fast"),
+      model,
+      providerOptions: getProviderOptions({ disableSearch: true }),
       schema: SundayPrepSchema,
       prompt: sundayPrepPrompt({
-        goal: profile?.goal ?? null,
-        protein_target: profile?.protein_target ?? null,
-        dietary_restrictions: profile?.dietary_restrictions ?? [],
-        pantry_hints: (pantry ?? []).map((p: { name: string }) => p.name),
+        ...nutritionContext(profile),
+        dietary_restrictions: diners.dietary_restrictions,
+        allergies: diners.allergies,
+        pantry_hints: (pantry ?? [])
+          .map((p: { name: string }) => p.name)
+          .filter((name) => !conflicts(name, diners).length),
         user_request: parsed.data.user_request,
       }),
     });
+    const blocked = suggestionConflicts(object, diners);
+    if (blocked.length)
+      return NextResponse.json(
+        { error: "This plan mentions " + blocked.join(", ") + ". Check household exclusions and try again." },
+        { status: 422 },
+      );
     return NextResponse.json(object);
-  } catch (err) {
+  } catch {
     return NextResponse.json(
-      { error: (err as Error).message },
+      { error: "Prep planning is unavailable. Check your AI configuration and try again." },
       { status: 500 },
     );
   }

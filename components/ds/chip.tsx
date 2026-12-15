@@ -8,7 +8,7 @@ const chipVariants = cva(
       variant: {
         default: "bg-transparent border-ink-l text-ink-2",
         accent: "bg-accent-tint border-accent text-accent",
-        fill: "bg-ink border-ink text-paper",
+        fill: "bg-action border-action-ink/25 text-action-ink",
         success:
           "bg-[color-mix(in_oklab,var(--color-success)_8%,transparent)] border-success text-success",
         warn: "bg-[color-mix(in_oklab,var(--color-warn)_8%,transparent)] border-warn text-warn",
@@ -16,7 +16,7 @@ const chipVariants = cva(
           "bg-[color-mix(in_oklab,var(--color-danger)_8%,transparent)] border-danger text-danger",
         dim: "bg-transparent border-ink-l text-ink-3",
       },
-      interactive: { true: "cursor-pointer", false: "cursor-default" },
+      interactive: { true: "cursor-pointer min-h-10", false: "cursor-default" },
     },
     defaultVariants: { variant: "default", interactive: false },
   },
@@ -40,6 +40,8 @@ export function Chip({
   const Comp = (Tag ?? (onClick ? "button" : "span")) as React.ElementType;
   return (
     <Comp
+      type={Comp === "button" ? "button" : undefined}
+      aria-pressed={Comp === "button" && interactive ? variant === "fill" : undefined}
       onClick={onClick}
       className={cn(
         chipVariants({ variant, interactive: interactive ?? !!onClick }),

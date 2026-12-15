@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  reviewableMeals,
   cloneStreamedMeals,
   expectedWeekMealCount,
   persistablePlanWeek,
@@ -27,6 +28,26 @@ const completeRecipe = {
   ],
   steps: [{ text: "Whisk the eggs." }, { text: "Cook until set." }],
 };
+
+describe("reviewableMeals", () => {
+  const day = { date: "2026-12-16", slot: "dinner" };
+  it("only offers complete recipes without filling missing amounts or serving counts", () => {
+    const complete = { ...day, recipe: completeRecipe };
+    const items = [
+      { ...day, recipe: { name: "Soup" } },
+      complete,
+      { ...day, recipe: { ...completeRecipe, ingredients: [{ name: "water" }, {}] } },
+    ];
+    expect(reviewableMeals(items, ["dinner"])).toEqual([complete]);
+    expect(reviewableMeals(items, ["lunch"])).toEqual([]);
+  });
+  it("keeps the right source and drops orphans after a truncated meal", () => {
+    const source = { ...day, recipe: completeRecipe };
+    const orphan = { ...day, is_leftover_of_index: 0 };
+    const recovered = reviewableMeals([{}, source, orphan, { ...day, is_leftover_of_index: 1 }], ["dinner"]);
+    expect(recovered).toEqual([source, { ...day, is_leftover_of_index: 0 }]);
+  });
+});
 
 describe("expectedWeekMealCount", () => {
   it("is 21 for breakfast, lunch, and dinner", () => {
@@ -89,9 +110,7 @@ describe("persistablePlanWeek", () => {
     });
     expect(result?.meals).toHaveLength(1);
     expect(result?.meals[0]?.recipe?.name).toBe("Scrambled Eggs with Toast");
-    expect(result?.meals[0]?.recipe?.ingredients.length).toBeGreaterThanOrEqual(
-      2,
-    );
+    expect(result?.meals[0]?.recipe?.ingredients.length).toBeGreaterThanOrEqual(2);
     expect(result?.meals[0]?.recipe?.steps.length).toBeGreaterThanOrEqual(2);
     expect(result?.meals[0]?.recipe?.tags).toContain("breakfast");
     expect(result?.meals[0]?.recipe?.tags).toContain("needs-detail");
@@ -193,9 +212,7 @@ describe("cloneStreamedMeals", () => {
     live[0].recipe.name = "";
     live.length = 0;
     expect(snapshot).toHaveLength(1);
-    expect(
-      (snapshot[0] as { recipe: { name: string } }).recipe.name,
-    ).toBe("Veggie omelette");
+    expect((snapshot[0] as { recipe: { name: string } }).recipe.name).toBe("Veggie omelette");
   });
 });
 

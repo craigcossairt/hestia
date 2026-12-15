@@ -5,64 +5,47 @@ import { useRouter } from "next/navigation";
 import { experimental_useObject as useObject } from "@ai-sdk/react";
 import { Sparkles, Check } from "lucide-react";
 import { Dialog, H, Body, Btn, Label, Mono } from "@/components/ds";
+import { checkLabel } from "@/lib/recipes/diners";
+import { chooseMeals, selectedSlots, toggleChoice } from "@/lib/plans/selection";
 import { PlanWeekSchema, type PlanWeekResult } from "@/lib/ai/prompts/plan-week";
+import { cloneStreamedMeals, reviewableMeals } from "@/lib/plan/week-plan-result";
+import { FIRST_MEAL_STALL_SECONDS, STALLED_WEEK_STREAM_MESSAGE } from "@/lib/plan/week-stream-watch";
 import { cn } from "@/lib/utils";
-import {
-  emptyWeekStreamMessage,
-  GATEWAY_CREDITS_WEEK_PLAN_MESSAGE,
-  GONE_WEEK_PLAN_MESSAGE,
-  isGatewayCreditsError,
-  isGoneWeekPlanError,
-  isUnhelpfulWeekStreamSchemaError,
-  shouldAbortStalledWeekStream,
-  STALLED_WEEK_STREAM_MESSAGE,
-} from "@/lib/plan/week-stream-watch";
-import {
-  cloneStreamedMeals,
-  expectedWeekMealCount,
-  persistablePlanWeek,
-  planWeekRichness,
-  preferRicherPlan,
-  salvagePlanWeek,
-  streamedMeals,
-  summarizeSalvage,
-  weekStreamFinishAction,
-} from "@/lib/plan/week-plan-result";
 
 interface StreamingPreviewModalProps {
   open: boolean;
   onClose: () => void;
   weekStart?: string;
+  dinnersOnly: boolean;
   includeSnack: boolean;
   includeDessert: boolean;
   includeBeverage: boolean;
   regenerate: boolean;
 }
 
-type Phase = "streaming" | "saving" | "done" | "error";
+type Phase = "streaming" | "review" | "saving" | "done" | "error";
 
-const SLOT_ORDER = [
-  "breakfast",
-  "lunch",
-  "dinner",
-  "snack",
-  "dessert",
-  "beverage",
-] as const;
+const SLOT_ORDER = ["breakfast", "lunch", "dinner", "snack", "dessert", "beverage"] as const;
 
 const DAY_FMT = new Intl.DateTimeFormat("en-US", { weekday: "short" });
 
-export function StreamingPreviewModal({
+export function StreamingPreviewModal(props: StreamingPreviewModalProps) {
+  return props.open ? <StreamingPreviewSession {...props} /> : null;
+}
+function StreamingPreviewSession({
   open,
   onClose,
   weekStart,
   includeSnack,
+  dinnersOnly,
   includeDessert,
   includeBeverage,
   regenerate,
 }: StreamingPreviewModalProps) {
   const router = useRouter();
   const [phase, setPhase] = useState<Phase>("streaming");
+  const [preview, setPreview] = useState<PlanWeekResult | null>(null);
+  const [chosen, setChosen] = useState(new Set<number>());
   const [error, setError] = useState<string | null>(null);
   const [savedSummary, setSavedSummary] = useState<{
     created: number;
@@ -70,35 +53,73 @@ export function StreamingPreviewModal({
   } | null>(null);
   const submittedRef = useRef(false);
   const savedRef = useRef(false);
-  const sawLoadingRef = useRef(false);
-  const stalledRef = useRef(false);
+  const [retryDraft, setRetryDraft] = useState<unknown | null>(null);
+  const requestIdRef = useRef<string | null>(null);
   // AbortController for the /save fetch. Closing the modal mid-save used
   // to leave the request running for up to 5min on the server, with the
   // setState chain in the .then handler firing into an unmounted
   // component. Worse, an impatient user who closed + re-clicked Generate
   // would stack a second concurrent save against the same rows.
   const saveCtrlRef = useRef<AbortController | null>(null);
-  const streamErrorRef = useRef<string | null>(null);
-  const [savedMeals, setSavedMeals] = useState<unknown[]>([]);
-  const [maxMealsSeen, setMaxMealsSeen] = useState(0);
-  const [persistablePlan, setPersistablePlan] =
-    useState<PlanWeekResult | null>(null);
-  const [elapsed, setElapsed] = useState(0);
-  const elapsedRef = useRef(0);
 
-  const { object, submit, isLoading, stop } = useObject({
+  const completed = useRef<unknown[]>([]);
+  const [recovered, setRecovered] = useState(false);
+  const requested = selectedSlots({
+    dinners_only: dinnersOnly,
+    include_snack: includeSnack,
+    include_dessert: includeDessert,
+    include_beverage: includeBeverage,
+  });
+
+  function interrupted(message: string) {
+    const meals = reviewableMeals(completed.current, requested);
+    if (!meals.length) {
+      setError(message);
+      setPhase("error");
+      return;
+    }
+    setPreview({ meals });
+    setChosen(new Set());
+    setRecovered(true);
+    setPhase("review");
+  }
+
+  const { object, submit, stop } = useObject({
     api: "/api/ai/plan-week/preview",
     schema: PlanWeekSchema,
-    onError(err) {
-      // Do not flip phase here. A failed final parse used to set error
-      // before save ran, which is how visible meals became "empty stream".
-      streamErrorRef.current = err.message ?? "Stream failed";
+    onFinish({ object: finished, error: streamError }) {
+      if (streamError || !finished) {
+        interrupted("The generator returned an incomplete plan. Try a smaller set of meals.");
+        return;
+      }
+      const options = chooseMeals(
+        finished.meals,
+        new Set(finished.meals.flatMap((m, i) => (requested.includes(m.slot) ? [i] : []))),
+      );
+      if (!options.length) {
+        setError("No matching meals in the preview.");
+        setPhase("error");
+        return;
+      }
+      setPreview({ meals: options });
+      setChosen(new Set(options.keys()));
+      setPhase("review");
     },
-    // Do not use onFinish to set errors. useObject validates the final
-    // JSON against PlanWeekSchema and reports Zod "expected object,
-    // received undefined" when the body is empty — that is what showed
-    // after #66. Empty streams are handled by weekStreamFinishAction.
+    onError(err) {
+      interrupted(err.message || "Couldn’t finish generating meals.");
+    },
   });
+
+  // The final item may end mid-sentence even when a partial JSON parser can
+  // close its braces. A subsequent item proves the previous one finished.
+  useEffect(() => {
+    const meals = object?.meals;
+    if (Array.isArray(meals) && meals.length > completed.current.length + 1) {
+      completed.current = cloneStreamedMeals(meals.slice(0, -1));
+    }
+  }, [object?.meals, object?.meals?.length]);
+
+  const [elapsed, setElapsed] = useState(0);
 
   // Kick off the stream once when the modal opens.
   // `submit` from useObject is a new function reference every render
@@ -106,43 +127,18 @@ export function StreamingPreviewModal({
   // effect on every render — the submittedRef guard makes that safe but
   // wasteful, so we omit it explicitly via lint-disable.
   useEffect(() => {
-    if (!open) {
-      // Abort any in-flight save BEFORE clearing refs. handleClose
-      // covers the user-click path, but the parent can also flip
-      // `open` directly (e.g., on route change). A reopen without
-      // this abort could stack a second save against the same plan.
-      saveCtrlRef.current?.abort();
-      saveCtrlRef.current = null;
-      submittedRef.current = false;
-      savedRef.current = false;
-      sawLoadingRef.current = false;
-      stalledRef.current = false;
-      streamErrorRef.current = null;
-      setSavedMeals([]);
-      setMaxMealsSeen(0);
-      setPersistablePlan(null);
-      setPhase("streaming");
-      setError(null);
-      setSavedSummary(null);
-      setElapsed(0);
-      elapsedRef.current = 0;
-      return;
-    }
     if (submittedRef.current) return;
     submittedRef.current = true;
     submit({
       week_start: weekStart,
+      dinners_only: dinnersOnly,
       include_snack: includeSnack,
       include_dessert: includeDessert,
       include_beverage: includeBeverage,
       regenerate,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, weekStart, includeSnack, includeDessert, includeBeverage, regenerate]);
-
-  useEffect(() => {
-    if (isLoading) sawLoadingRef.current = true;
-  }, [isLoading]);
+  }, [open, weekStart, dinnersOnly, includeSnack, includeDessert, includeBeverage, regenerate]);
 
   // Abort any in-flight save when the component unmounts. handleClose
   // also aborts proactively (more reliable than relying on unmount
@@ -156,196 +152,58 @@ export function StreamingPreviewModal({
   // 1Hz timer while the request is in flight so the long wait feels
   // intentional. Counter resets on close.
   useEffect(() => {
-    if (!open || phase === "done" || phase === "error") return;
-    const id = setInterval(() => {
-      setElapsed((s) => {
-        const next = s + 1;
-        elapsedRef.current = next;
-        return next;
-      });
-    }, 1000);
+    if (!open || phase !== "streaming") return;
+    const id = setInterval(() => setElapsed((s) => s + 1), 1000);
     return () => clearInterval(id);
   }, [open, phase]);
 
-  const incomingMeals = streamedMeals(object);
-  const incomingCount = incomingMeals.length;
-  const livePersistable =
-    incomingCount > 0 ? persistablePlanWeek({ meals: incomingMeals }) : null;
-  const persistable = preferRicherPlan(livePersistable, persistablePlan);
-  const viewMeals = incomingCount > 0 ? incomingMeals : savedMeals;
-  const viewMealCount = Math.max(viewMeals.length, maxMealsSeen, incomingCount);
-  const expectedTotal = expectedWeekMealCount({
-    includeSnack,
-    includeDessert,
-    includeBeverage,
-  });
-
-  // High-water copies during render so a wiped useObject payload cannot
-  // take the visible cards with it. React retries the render when these
-  // setStates fire; only grow, never shrink.
-  if (incomingCount > savedMeals.length) {
-    setSavedMeals(cloneStreamedMeals(incomingMeals));
-  } else if (
-    incomingCount > 0 &&
-    planWeekRichness(livePersistable) > planWeekRichness(persistablePlan)
-  ) {
-    setSavedMeals(cloneStreamedMeals(incomingMeals));
-  }
-  if (incomingCount > maxMealsSeen) {
-    setMaxMealsSeen(incomingCount);
-  }
-  if (
-    persistable &&
-    (persistable.meals.length > (persistablePlan?.meals.length ?? 0) ||
-      planWeekRichness(persistable) > planWeekRichness(persistablePlan))
-  ) {
-    setPersistablePlan(persistable);
-  }
-
-  // Stream closed: save whatever meals we already rendered, even if
-  // useObject cleared the object or onError already fired.
-  useEffect(() => {
+  // Save only the meals confirmed in review. Validate the complete selection again.
+  async function saveDraft(draft: unknown) {
     if (savedRef.current) return;
-    if (phase === "saving" || phase === "done") return;
-    if (isLoading || !sawLoadingRef.current) return;
-
-    const salvage = salvagePlanWeek({ meals: viewMeals });
-    const persistableNow = preferRicherPlan(salvage.plan, persistable);
-    const persistLog = summarizeSalvage(salvage);
-    const action = weekStreamFinishAction({
-      phase,
-      isLoading,
-      sawLoading: sawLoadingRef.current,
-      saved: savedRef.current,
-      mealsSeen: viewMealCount,
-      persistable: persistableNow,
-    });
-    switch (action.type) {
-      case "wait":
-        return;
-      case "save": {
-        savedRef.current = true;
-        setError(null);
-        setPhase("saving");
-        saveCtrlRef.current = new AbortController();
-        const signal = saveCtrlRef.current.signal;
-        const snapshot = action.plan;
-        if (persistLog.issues.length > 0 || persistLog.filledDefaults > 0) {
-          console.warn("plan-week/persist", persistLog);
-        } else {
-          console.info("plan-week/persist", persistLog);
-        }
-        void (async () => {
-          try {
-            const res = await fetch("/api/ai/plan-week/save", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                week_start: weekStart,
-                include_snack: includeSnack,
-                include_dessert: includeDessert,
-                include_beverage: includeBeverage,
-                regenerate,
-                result: snapshot,
-              }),
-              signal,
-            });
-            const text = await res.text();
-            let json: {
-              ok?: boolean;
-              error?: string;
-              created?: Array<unknown>;
-              skipped?: number;
-            } = {};
-            try {
-              json = text ? JSON.parse(text) : {};
-            } catch {
-              throw new Error(
-                res.ok
-                  ? "Server returned a non-JSON response."
-                  : `Server error (${res.status}).`,
-              );
-            }
-            if (!res.ok) {
-              throw new Error(json.error ?? `Save failed (${res.status}).`);
-            }
-            setSavedSummary({
-              created: json.created?.length ?? 0,
-              skipped: json.skipped ?? 0,
-            });
-            setPhase("done");
-            router.refresh();
-          } catch (err) {
-            if ((err as { name?: string }).name === "AbortError") return;
-            setError((err as Error).message);
-            setPhase("error");
-          }
-        })();
-        return;
-      }
-      case "incomplete":
-        console.warn("plan-week/persist incomplete", persistLog);
-        setError(
-          persistLog.issues[0]?.reason
-            ? `The plan streamed, but meals were too incomplete to save (${persistLog.issues[0].reason}). Try again.`
-            : "The plan streamed, but meals were too incomplete to save. Try again.",
-        );
-        setPhase("error");
-        return;
-      case "empty": {
-        const raw = streamErrorRef.current;
-        setError(
-          raw && !isUnhelpfulWeekStreamSchemaError(raw)
-            ? raw
-            : emptyWeekStreamMessage(elapsedRef.current),
-        );
-        setPhase("error");
-        return;
-      }
-      default: {
-        const _exhaustive: never = action;
-        throw new Error(`Unknown week stream finish action: ${_exhaustive}`);
-      }
-    }
-  }, [
-    phase,
-    isLoading,
-    viewMealCount,
-    persistable,
-    persistablePlan,
-    viewMeals,
-    weekStart,
-    includeSnack,
-    includeDessert,
-    includeBeverage,
-    regenerate,
-    router,
-  ]);
-
-  // Hard stop if no meals have arrived by the stall threshold. stop() is an
-  // abort, which useObject swallows without onError.
-  useEffect(() => {
-    if (
-      !shouldAbortStalledWeekStream({
-        phase,
-        elapsedSeconds: elapsed,
-        mealCount: viewMealCount,
-      })
-    ) {
+    const parsed = PlanWeekSchema.safeParse(draft);
+    if (!parsed.success || !parsed.data.meals.length) {
+      setError("Generator returned an incomplete plan.");
+      setPhase("error");
       return;
     }
-    if (stalledRef.current) return;
-    stalledRef.current = true;
-    stop();
-    setError(STALLED_WEEK_STREAM_MESSAGE);
-    setPhase("error");
-  }, [phase, elapsed, viewMealCount, stop]);
+    savedRef.current = true;
+    requestIdRef.current ??= crypto.randomUUID();
+    setRetryDraft(parsed.data);
+    setPhase("saving");
+    setError(null);
+    const controller = new AbortController();
+    saveCtrlRef.current = controller;
+    try {
+      const response = await fetch("/api/ai/plan-week/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          week_start: weekStart,
+          dinners_only: dinnersOnly,
+          include_snack: includeSnack,
+          include_dessert: includeDessert,
+          include_beverage: includeBeverage,
+          regenerate,
+          result: parsed.data,
+          request_id: requestIdRef.current,
+        }),
+        signal: controller.signal,
+      });
+      const result = await response.json();
+      if (!response.ok || !result.ok) throw new Error(result.error ?? "The plan could not be saved.");
+      setSavedSummary({ created: result.created?.length ?? 0, skipped: result.skipped ?? 0 });
+      setPhase("done");
+      router.refresh();
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      setError((error as Error).message);
+      setPhase("error");
+    }
+  }
 
   function handleClose() {
+    if (phase === "saving") return;
     if (phase === "streaming") stop();
-    // Abort the save unconditionally — even in "saving" phase the user
-    // gets to back out instead of waiting up to 5min for the request
-    // to complete on its own.
     saveCtrlRef.current?.abort();
     onClose();
   }
@@ -354,6 +212,11 @@ export function StreamingPreviewModal({
   // FUNCTION_INVOCATION_TIMEOUT and similar opaque platform codes get a
   // friendlier explanation.
   function friendlyError(raw: string): string {
+    try {
+      raw = JSON.parse(raw).error ?? raw;
+    } catch {
+      /* Already plain text. */
+    }
     const lower = raw.toLowerCase();
     if (lower.includes("function_invocation_timeout") || lower.includes("timed out")) {
       return "The plan took too long to generate and timed out. The model is on a slow path right now — try again, or try with fewer optional slots (snack/dessert/beverage).";
@@ -364,15 +227,6 @@ export function StreamingPreviewModal({
     if (lower.includes("rate limit") || lower.includes("rate_limit") || lower.includes("429")) {
       return "Hit a rate limit on the AI provider. Wait a minute and try again.";
     }
-    if (isUnhelpfulWeekStreamSchemaError(raw) && maxMealsSeen === 0) {
-      return emptyWeekStreamMessage(elapsed);
-    }
-    if (isGoneWeekPlanError(raw)) {
-      return GONE_WEEK_PLAN_MESSAGE;
-    }
-    if (isGatewayCreditsError(raw)) {
-      return GATEWAY_CREDITS_WEEK_PLAN_MESSAGE;
-    }
     return raw;
   }
 
@@ -382,17 +236,10 @@ export function StreamingPreviewModal({
   // second; previously each one rebuilt this structure from scratch,
   // which compounded with useObject's per-chunk re-renders during a
   // 21-meal stream to noticeably pin the main thread).
+  const suggestions = object?.meals;
   const { mealsByDate, orderedDates, total, named } = useMemo(() => {
-    const byDate = new Map<
-      string,
-      Array<{ slot: string; name: string | null; isLeftover: boolean }>
-    >();
-    const meals = viewMeals as Array<{
-      date?: string;
-      slot?: string;
-      recipe?: { name?: string };
-      is_leftover_of_index?: number;
-    }>;
+    const byDate = new Map<string, Array<{ slot: string; name: string | null; isLeftover: boolean }>>();
+    const meals = Array.isArray(suggestions) ? suggestions : [];
     for (const m of meals) {
       if (!m?.date || !m?.slot) continue;
       const arr = byDate.get(m.date) ?? [];
@@ -413,7 +260,7 @@ export function StreamingPreviewModal({
       total: meals.length,
       named: namedCount,
     };
-  }, [viewMeals]);
+  }, [suggestions]);
 
   // Rotating progress hint while we wait for the stream's first tokens.
   // Once meals start arriving, the meal list itself is the progress.
@@ -429,7 +276,105 @@ export function StreamingPreviewModal({
             : "This is taking longer than usual. Hestia is still working.";
 
   const stalled = phase === "streaming" && elapsed > 90 && total === 0;
+  useEffect(() => {
+    if (phase !== "streaming" || total || elapsed < FIRST_MEAL_STALL_SECONDS) return;
+    const id = window.setTimeout(() => {
+      stop();
+      setError(STALLED_WEEK_STREAM_MESSAGE);
+      setPhase("error");
+    }, 0);
+    return () => window.clearTimeout(id);
+  }, [phase, elapsed, total, stop]);
 
+  if (phase === "review" && preview) {
+    const approved = chooseMeals(preview.meals, chosen);
+    return (
+      <Dialog open={open} onClose={handleClose} size="lg" title="Review meal suggestions">
+        <div className="max-h-[85dvh] flex flex-col p-4 sm:p-6 gap-3">
+          <div className="flex items-center justify-between">
+            <H size="md" as="h2">
+              Review meals
+            </H>
+            <button onClick={handleClose} className="min-h-11 p-2">
+              Cancel
+            </button>
+          </div>
+          <p className="text-sm text-ink-2">
+            {recovered && (
+              <strong className="block">
+                Generation stopped early. Choose from the complete meals below. Nothing has been saved.
+              </strong>
+            )}
+            {regenerate ? "Only selected meals can replace your plans." : "Only open slots will be filled."}{" "}
+            {checkLabel}
+          </p>
+          <div className="flex gap-4 text-sm">
+            <button className="underline min-h-10" onClick={() => setChosen(new Set(preview.meals.keys()))}>
+              Select all
+            </button>
+            <button className="underline min-h-10" onClick={() => setChosen(new Set())}>
+              Clear selection
+            </button>
+          </div>
+          <div className="min-h-0 overflow-y-auto">
+            {preview.meals.map((meal, i) => {
+              const source = meal.is_leftover_of_index;
+              const recipe = source == null ? meal.recipe : preview.meals[source].recipe;
+              return (
+                <div key={i} className="py-2 border-t border-ink-l">
+                  <label className="flex min-h-11 gap-3 items-center">
+                    <input
+                      type="checkbox"
+                      className="size-5 shrink-0"
+                      checked={chosen.has(i)}
+                      onChange={() => setChosen(toggleChoice(preview.meals, chosen, i))}
+                    />
+                    <span>
+                      <span className="block text-sm text-ink-3">
+                        {meal.date} · {meal.slot}
+                      </span>
+                      {source != null ? "Leftovers · " : ""}
+                      {recipe?.name}
+                    </span>
+                  </label>
+                  {source != null ? (
+                    <p className="ml-8 text-sm">
+                      Also selects {preview.meals[source].date} {preview.meals[source].slot}.
+                    </p>
+                  ) : (
+                    <details className="ml-8 text-sm">
+                      <summary className="min-h-10 cursor-pointer py-2 text-accent">
+                        Review ingredients and steps
+                      </summary>
+                      <ul>
+                        {recipe?.ingredients.map((item, j) => (
+                          <li key={j}>
+                            {item.qty} {item.unit} {item.name}
+                          </li>
+                        ))}
+                      </ul>
+                      <ol className="mt-2 list-decimal pl-4 grid gap-2">
+                        {recipe?.steps.map((step, j) => (
+                          <li key={j}>{step.text}</li>
+                        ))}
+                      </ol>
+                    </details>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <button
+            disabled={!approved.length}
+            onClick={() => void saveDraft({ meals: approved })}
+            className="kitchen-action kitchen-primary"
+          >
+            Save {approved.length} selected {approved.length === 1 ? "meal" : "meals"}
+          </button>
+        </div>
+      </Dialog>
+    );
+  }
   return (
     <Dialog open={open} onClose={handleClose} size="lg">
       <div className="p-6 flex flex-col gap-5 max-h-[80vh]">
@@ -437,6 +382,7 @@ export function StreamingPreviewModal({
           <Label accent>generating plan</Label>
           <button
             onClick={handleClose}
+            disabled={phase === "saving"}
             className="text-ink-3 hover:text-ink text-[13px]"
           >
             {phase === "streaming" ? "Cancel" : "Close"}
@@ -447,7 +393,7 @@ export function StreamingPreviewModal({
             {phase === "streaming"
               ? "Drafting your week…"
               : phase === "saving"
-                ? "Saving + finding photos…"
+                ? "Saving your plan…"
                 : phase === "done"
                   ? "Plan saved."
                   : "Something went wrong."}
@@ -455,7 +401,7 @@ export function StreamingPreviewModal({
           <Body size="sm" dim>
             {phase === "streaming" && total > 0 && (
               <>
-                Drafted {named} of {Math.max(expectedTotal, total)} meals · {elapsed}s elapsed
+                Drafted {named} of {total} meals · {elapsed}s elapsed
               </>
             )}
             {phase === "streaming" && total === 0 && (
@@ -463,22 +409,26 @@ export function StreamingPreviewModal({
                 {waitingHint} · {elapsed}s elapsed
               </>
             )}
-            {phase === "saving" && (
-              <>
-                {total} meals drafted — now resolving photos and writing the
-                plan.
-              </>
-            )}
+            {phase === "saving" && <>Saving the selected meals. Photos can fill in afterward.</>}
             {phase === "done" && savedSummary && (
               <>
                 Added {savedSummary.created} meal
                 {savedSummary.created === 1 ? "" : "s"}
-                {savedSummary.skipped
-                  ? `, skipped ${savedSummary.skipped} (already filled).`
-                  : "."}
+                {savedSummary.skipped ? `, skipped ${savedSummary.skipped} (already filled).` : "."}
               </>
             )}
             {phase === "error" && error ? friendlyError(error) : null}
+            {phase === "error" && retryDraft != null && (
+              <Btn
+                type="button"
+                onClick={() => {
+                  savedRef.current = false;
+                  void saveDraft(retryDraft);
+                }}
+              >
+                Retry saving this plan
+              </Btn>
+            )}
           </Body>
         </div>
 
@@ -486,11 +436,7 @@ export function StreamingPreviewModal({
           {orderedDates.length === 0 && phase === "streaming" ? (
             <div className="flex flex-col items-center gap-3 py-8 text-ink-3">
               <div className="flex items-center gap-2">
-                <Sparkles
-                  size={14}
-                  strokeWidth={1.5}
-                  className="animate-pulse"
-                />
+                <Sparkles size={14} strokeWidth={1.5} className="animate-pulse" />
                 <Body size="sm" dim>
                   {waitingHint}
                 </Body>
@@ -498,65 +444,64 @@ export function StreamingPreviewModal({
               {stalled ? (
                 <div className="rounded-thumb border border-warn/40 bg-warn/5 px-4 py-3 text-center max-w-md">
                   <Body size="xs" className="text-warn">
-                    The model hasn&apos;t streamed any data yet. Network
-                    issues or a slow upstream can cause this — try
-                    Cancel and Generate again.
+                    The model hasn&apos;t streamed any data yet. Network issues or a slow upstream can cause
+                    this — try Cancel and Generate again.
                   </Body>
                 </div>
               ) : null}
             </div>
           ) : null}
-          {orderedDates.map((date) => {
-            const dayLabel = DAY_FMT.format(new Date(`${date}T00:00:00`));
-            const meals = mealsByDate.get(date) ?? [];
-            const sorted = [...meals].sort(
-              (a, b) =>
-                SLOT_ORDER.indexOf(a.slot as (typeof SLOT_ORDER)[number]) -
-                SLOT_ORDER.indexOf(b.slot as (typeof SLOT_ORDER)[number]),
-            );
-            return (
-              <div key={date} className="flex flex-col gap-1.5">
-                <Mono className="text-ink-3 text-[10.5px] uppercase tracking-[1.4px]">
-                  {dayLabel.toLowerCase()}
-                </Mono>
-                <ul className="flex flex-col rounded-card border border-ink-l overflow-hidden bg-card">
-                  {sorted.map((m, i) => (
-                    <li
-                      key={`${m.slot}-${i}`}
-                      className="flex items-center gap-3 px-3 py-2 border-b border-ink-l/40 last:border-b-0"
-                    >
-                      <span className="font-mono text-[10px] uppercase tracking-wider text-ink-3 w-16 shrink-0">
-                        {m.slot}
-                      </span>
-                      <div className="flex-1 min-w-0">
+          {phase === "streaming" &&
+            orderedDates.map((date) => {
+              const dayLabel =
+                /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date))
+                  ? DAY_FMT.format(new Date(`${date}T12:00:00`))
+                  : "…";
+              const meals = mealsByDate.get(date) ?? [];
+              const sorted = [...meals].sort(
+                (a, b) =>
+                  SLOT_ORDER.indexOf(a.slot as (typeof SLOT_ORDER)[number]) -
+                  SLOT_ORDER.indexOf(b.slot as (typeof SLOT_ORDER)[number]),
+              );
+              return (
+                <div key={date} className="flex flex-col gap-1.5">
+                  <Mono className="text-ink-3 text-[10.5px] uppercase tracking-[1.4px]">
+                    {dayLabel.toLowerCase()}
+                  </Mono>
+                  <ul className="flex flex-col rounded-card border border-ink-l overflow-hidden bg-card">
+                    {sorted.map((m, i) => (
+                      <li
+                        key={`${m.slot}-${i}`}
+                        className="flex items-center gap-3 px-3 py-2 border-b border-ink-l/40 last:border-b-0"
+                      >
+                        <span className="font-mono text-[10px] uppercase tracking-wider text-ink-3 w-16 shrink-0">
+                          {m.slot}
+                        </span>
+                        <div className="flex-1 min-w-0">
+                          {m.name ? (
+                            <Body size="sm" className="text-ink truncate">
+                              {m.isLeftover ? "(leftover) " : ""}
+                              {m.name}
+                            </Body>
+                          ) : m.isLeftover ? (
+                            <Body size="sm" dim className="italic">
+                              leftover from earlier this week
+                            </Body>
+                          ) : (
+                            <Body size="sm" dim className="italic animate-pulse">
+                              …
+                            </Body>
+                          )}
+                        </div>
                         {m.name ? (
-                          <Body size="sm" className="text-ink truncate">
-                            {m.isLeftover ? "(leftover) " : ""}
-                            {m.name}
-                          </Body>
-                        ) : m.isLeftover ? (
-                          <Body size="sm" dim className="italic">
-                            leftover from earlier this week
-                          </Body>
-                        ) : (
-                          <Body size="sm" dim className="italic animate-pulse">
-                            …
-                          </Body>
-                        )}
-                      </div>
-                      {m.name ? (
-                        <Check
-                          size={12}
-                          strokeWidth={2.2}
-                          className="text-success shrink-0"
-                        />
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            );
-          })}
+                          <Check size={12} strokeWidth={2.2} className="text-success shrink-0" />
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })}
         </div>
 
         <div className="flex justify-end gap-2 pt-2 border-t border-ink-l/40">
@@ -572,6 +517,7 @@ export function StreamingPreviewModal({
             <Btn
               variant="ghost"
               onClick={handleClose}
+              disabled={phase === "saving"}
               className={cn(phase === "saving" && "pointer-events-none opacity-50")}
             >
               {phase === "streaming" ? "Cancel" : "Saving…"}

@@ -1,14 +1,17 @@
-import { H, Body, Label, Mono, Stat } from "@/components/ds";
-import { createClient } from "@/lib/supabase/server";
+import { addDays, dateInTimeZone, isCalendarDate, mondayOfWeek, normalizeTimeZone } from "@/lib/dates";
+import Link from "next/link";
+import { getDinners, type Dinner } from "@/lib/plans/dinners";
+import { DinnerQueue } from "@/components/plan/dinner-queue";
+import { H, Body, Label } from "@/components/ds";
+import { getViewer } from "@/lib/supabase/viewer";
 import { PlanGrid, type PlanCellEntry } from "@/components/plan/plan-grid";
 import { GenerateWeekButton } from "@/components/plan/generate-week-button";
 import { RefinePlanForm } from "@/components/plan/refine-plan-form";
 import { WeekNavigator } from "@/components/plan/week-navigator";
 import { inferSlotDefaults } from "@/lib/programs";
-import { startOfWeek, isValidDate } from "@/lib/dates/week";
 import type { Slot } from "@/lib/types/database";
 
-const WEEKDAY = new Intl.DateTimeFormat("en-US", { weekday: "short" });
+const WEEKDAY = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: "UTC" });
 
 // Slots always rendered as rows on the plan grid.
 const BASE_SLOTS: Slot[] = ["breakfast", "lunch", "dinner"];
@@ -16,20 +19,11 @@ const BASE_SLOTS: Slot[] = ["breakfast", "lunch", "dinner"];
 // in the current week.
 const OPTIONAL_SLOTS: Slot[] = ["snack", "dessert", "beverage"];
 
-function snapToMonday(dateStr: string): Date {
-  const d = new Date(`${dateStr}T00:00:00`);
-  return startOfWeek(d);
-}
-
-function nextDays(start: Date, n: number) {
+function nextDays(start: string, n: number) {
   return Array.from({ length: n }, (_, i) => {
-    const d = new Date(start);
-    d.setDate(start.getDate() + i);
-    return {
-      date: d.toISOString().slice(0, 10),
-      weekday: WEEKDAY.format(d).toLowerCase(),
-      dayNum: String(d.getDate()),
-    };
+    const date = addDays(start, i);
+    const instant = new Date(date + "T12:00:00Z");
+    return { date, weekday: WEEKDAY.format(instant).toLowerCase(), dayNum: String(instant.getUTCDate()) };
   });
 }
 
@@ -40,64 +34,75 @@ export default async function PlanPage({
 }) {
   const sp = await searchParams;
   const initialRefineText = sp?.refine?.trim() || undefined;
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await getViewer();
 
-  const start =
-    sp?.week && isValidDate(sp.week)
-      ? snapToMonday(sp.week)
-      : startOfWeek(new Date());
+  const { data: profileRow } = user
+    ? await supabase
+        .from("profiles")
+        .select("active_programs,timezone,nutrition_tracking")
+        .eq("id", user.id)
+        .maybeSingle()
+    : { data: null };
+  const timeZone = normalizeTimeZone(profileRow?.timezone);
+  const today = dateInTimeZone(new Date(), timeZone);
+  const thisWeekStr = mondayOfWeek(today);
+  const nutrition = profileRow?.nutrition_tracking === true;
+  let dinners: Dinner[] = [];
+  const start = sp?.week && isCalendarDate(sp.week) ? mondayOfWeek(sp.week) : thisWeekStr;
   const days = nextDays(start, 7);
   const dateRange = { from: days[0].date, to: days[6].date };
-  const weekStartStr = days[0].date;
-  const thisWeekStr = startOfWeek(new Date()).toISOString().slice(0, 10);
+  const weekStartStr = start;
   const isCurrentWeek = weekStartStr === thisWeekStr;
 
   const entries: Record<string, Record<Slot, PlanCellEntry | undefined>> = {};
-  const weekStats = { kcal: 0, planned: 0 };
+  const weekStats = { planned: 0, known: 0, dinners: 0, leftovers: 0 };
   const slotsWithEntries = new Set<Slot>();
   let userActivePrograms: string[] = [];
   // entry id → "Mon dinner — Sheet pan chicken" (for the Refine diff preview).
   const entryLabels: Record<string, string> = {};
 
   if (user) {
-    const { data: profileRow } = await supabase
-      .from("profiles")
-      .select("active_programs")
-      .eq("id", user.id)
-      .maybeSingle();
-    userActivePrograms =
-      ((profileRow as { active_programs?: string[] | null } | null)
-        ?.active_programs) ?? [];
+    userActivePrograms = (profileRow as { active_programs?: string[] | null } | null)?.active_programs ?? [];
 
-    const { data } = await supabase
-      .from("meal_plan_entries")
-      .select(
-        "id, date, slot, recipe_id, is_leftover_of, recipes:recipe_id(name, kcal, photo_url)",
-      )
-      .eq("user_id", user.id)
-      .gte("date", dateRange.from)
-      .lte("date", dateRange.to);
+    const [{ data, error }, flex] = await Promise.all([
+      supabase
+        .from("scheduled_meal_cards")
+        .select("id,date,slot,status,recipe_id,batch_servings,cook_label,is_leftover_of,prepared,recipes")
+        .eq("user_id", user.id)
+        .gte("date", dateRange.from)
+        .lte("date", dateRange.to),
+      getDinners(supabase, user.id, start),
+    ]);
+    if (error) throw new Error("Unable to load this week’s plan.");
+    dinners = flex;
 
     type Row = {
       id: string;
       date: string;
       slot: Slot;
+      status: string;
+      prepared: boolean;
+      batch_servings: number | null;
+      cook_label: string | null;
       recipe_id: string | null;
       is_leftover_of: string | null;
-      recipes: { name: string; kcal: number | null; photo_url: string | null } | null;
+      recipes: {
+        servings: number;
+        nutrition_source: string;
+        name: string;
+        kcal: number | null;
+        photo_url: string | null;
+      } | null;
     };
     const rows = (data ?? []) as unknown as Row[];
 
     // Build a map of entry_id → "Mon dinner" for the leftover badge.
     const labelByEntryId = new Map<string, string>();
     for (const row of rows) {
-      const dateLabel = new Date(`${row.date}T00:00:00`).toLocaleDateString(
-        "en-US",
-        { weekday: "short" },
-      );
+      const dateLabel = new Date(`${row.date}T00:00:00Z`).toLocaleDateString("en-US", {
+        weekday: "short",
+        timeZone: "UTC",
+      });
       labelByEntryId.set(row.id, `${dateLabel.toLowerCase()} ${row.slot}`);
     }
 
@@ -108,58 +113,69 @@ export default async function PlanPage({
               id: row.id,
               recipeId: row.recipe_id,
               recipeName: row.recipes.name,
-              kcal: row.recipes.kcal,
+              kcal: nutrition && row.recipes.nutrition_source !== "unknown" ? row.recipes.kcal : null,
+              batch: row.batch_servings ?? row.recipes.servings,
+              status: row.status,
+              prepared: row.prepared,
+              cook: row.cook_label,
               photoUrl: row.recipes.photo_url,
               leftoverOfLabel: row.is_leftover_of
-                ? (labelByEntryId.get(row.is_leftover_of) ?? null)
+                ? (labelByEntryId.get(row.is_leftover_of) ?? "a previous meal")
                 : null,
             }
           : undefined;
-      if (!entries[row.date])
-        entries[row.date] = {} as Record<Slot, PlanCellEntry | undefined>;
+      if (!entries[row.date]) entries[row.date] = {} as Record<Slot, PlanCellEntry | undefined>;
       entries[row.date][row.slot] = cell;
       slotsWithEntries.add(row.slot);
-      // Only count kcal for the original cook session, not leftovers, so the
-      // weekly average isn't double-counted.
-      if (row.recipes?.kcal && !row.is_leftover_of)
-        weekStats.kcal += row.recipes.kcal;
-      if (cell) weekStats.planned += 1;
-      const dateLabel = new Date(`${row.date}T00:00:00`).toLocaleDateString(
-        "en-US",
-        { weekday: "short" },
-      );
+      if (cell && row.status !== "skipped") {
+        weekStats.planned++;
+        if (cell.kcal != null) weekStats.known++;
+        if (row.slot === "dinner") weekStats.dinners++;
+        if (row.is_leftover_of) weekStats.leftovers++;
+      }
+      const dateLabel = new Date(`${row.date}T00:00:00Z`).toLocaleDateString("en-US", {
+        weekday: "short",
+        timeZone: "UTC",
+      });
       entryLabels[row.id] = `${dateLabel.toLowerCase()} ${row.slot} — ${row.recipes?.name ?? "?"}`;
     }
   }
 
   // Render base slots always; show optional slots only when populated.
-  const slots: Slot[] = [
-    ...BASE_SLOTS,
-    ...OPTIONAL_SLOTS.filter((s) => slotsWithEntries.has(s)),
-  ];
-  const totalSlots = slots.length * 7;
-  const avgKcal = weekStats.planned ? Math.round(weekStats.kcal / 7) : 0;
-
+  const slots: Slot[] = [...BASE_SLOTS, ...OPTIONAL_SLOTS.filter((s) => slotsWithEntries.has(s))];
+  const occupied = days.filter((d) => entries[d.date]?.dinner).map((d) => d.date);
   return (
-    <div className="px-6 md:px-12 py-8 md:py-12 max-w-6xl mx-auto flex flex-col gap-8">
+    <div className="px-4 md:px-10 py-6 md:py-9 max-w-6xl mx-auto flex flex-col gap-5">
       <header className="flex flex-col gap-3">
         <div className="flex items-center justify-between flex-wrap gap-3">
           <Label>plan</Label>
-          <WeekNavigator weekStart={weekStartStr} />
+          <WeekNavigator weekStart={weekStartStr} currentMonday={thisWeekStr} />
         </div>
-        <H size="xl" as="h1">
-          {isCurrentWeek ? "Plan" : "Week ahead"}
-        </H>
-        <Body size="lg" dim>
-          Click a meal to open its recipe. Hover a card to remove or swap.
+        <div className="flex gap-3 justify-between items-center flex-wrap">
+          <H size="xl" as="h1">
+            {isCurrentWeek ? "Plan" : start < thisWeekStr ? "Past week" : "Week ahead"}
+          </H>
+          <Link className="kitchen-action kitchen-primary" href={"/shop?week=" + start}>
+            Shop this week
+          </Link>
+        </div>
+        <Body dim>
+          {weekStats.dinners} of 7 dinners scheduled · {weekStats.leftovers} leftover{" "}
+          {weekStats.leftovers === 1 ? "meal" : "meals"}
+          {nutrition && weekStats.planned > 0
+            ? " · " + weekStats.known + " of " + weekStats.planned + " meals have calories per serving"
+            : ""}
         </Body>
       </header>
-
-      <div className="grid grid-cols-2 gap-4">
-        <Stat label="meals planned" value={`${weekStats.planned}/${totalSlots}`} />
-        <Stat label="avg kcal" value={avgKcal ? <Mono>{avgKcal}</Mono> : "—"} />
-      </div>
-
+      {user && <DinnerQueue key={start} {...{ today, occupied, nutrition, week: start, dinners }} />}
+      <PlanGrid
+        key={weekStartStr}
+        nutrition={nutrition}
+        today={today}
+        days={days}
+        entries={entries}
+        slots={slots}
+      />
       {user ? (
         <GenerateWeekButton
           weekStart={weekStartStr}
@@ -175,8 +191,6 @@ export default async function PlanPage({
           initialRefineText={initialRefineText}
         />
       ) : null}
-
-      <PlanGrid days={days} entries={entries} slots={slots} />
     </div>
   );
 }

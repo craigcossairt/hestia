@@ -1,445 +1,844 @@
 "use client";
 
-import { useMemo, useRef, useState, useTransition } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { openedRecipe, changingStep, note } from "@/lib/diagnostics";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import {
-  ChevronLeft,
-  ChevronRight,
+  ArrowLeft,
+  BookOpen,
+  CalendarPlus,
+  ChefHat,
+  Clock,
+  CookingPot,
+  Download,
+  Flame,
+  Monitor,
+  Pencil,
+  Pin,
+  Printer,
+  RotateCcw,
+  ShoppingBasket,
+  SlidersHorizontal,
+  Utensils,
+  Waypoints,
   X,
-  Play,
-  Pause,
-  ChevronDown,
-  ChevronUp,
-  Camera,
-  Check,
 } from "lucide-react";
-import { Btn, H, Body, Label, Mono, Chip } from "@/components/ds";
+import { DialogLoading } from "@/components/ds/dialog-loading";
+import { FoodImage } from "@/components/ds/food-image";
+import { StarRating } from "./star-rating";
+import { FamilyNotes } from "./family-notes";
+import { TipsList } from "./tips-list";
+import { MealContext, mealDay } from "./meal-context";
+import { IngredientList } from "./ingredient-list";
+import { StepPhoto, StepPhotoControl } from "./step-photo-control";
+import { TimerStrip, CookingStep } from "./cooking-step";
+import { FlowChart } from "./flow-chart";
+import { SourceVersions } from "./source-versions";
+import { RecipeNotes } from "./recipe-notes";
+import { PodArt } from "./pod-art";
+import { adoptStarter } from "@/app/(app)/recipes/[id]/kitchen-actions";
+import { availability, type PantryPolicy, type Stock } from "@/lib/grocery/availability";
+import type { cookingContext } from "@/lib/plans/meal-link";
+import { cookView } from "@/lib/recipes/cook-view";
+import type { Action, Line } from "@/lib/recipes/flow";
+import { portionsLabel, quantity } from "@/lib/recipes/amount";
 import {
-  matchIngredientsInStep,
-  formatIngredientChip,
-} from "@/lib/recipes/match-ingredients";
-import { useCookTimer } from "@/lib/recipes/use-cook-timer";
-import { formatQuantity } from "@/lib/recipes/quantity";
-import {
-  clearStepPhoto,
-  uploadRecipePhoto,
-} from "@/app/(app)/recipes/actions";
-import { StepPhotoControl } from "@/components/recipe/step-photo-control";
-import type { Ingredient, Step } from "@/lib/types/database";
+  begin,
+  changedSlot,
+  toggle,
+  toggleStepCheck,
+  type CookHistory,
+  type View,
+} from "@/lib/recipes/cooking-session";
+import { readerReady, useSession, useSessions } from "@/lib/recipes/use-session";
+import { useCookTimer, useKeepAwake } from "@/lib/recipes/use-cook-timer";
+import type { Diner } from "@/lib/recipes/diners";
+import type { Recipe } from "@/lib/types/database";
 
-interface CookShellProps {
-  recipeId: string;
-  recipeName: string;
-  steps: Step[];
-  ingredients: Ingredient[];
-}
+const PinnedDishes = dynamic(() => import("./pinned-dishes").then((m) => m.PinnedDishes));
+const Completion = dynamic(
+  () => import("./cooking-completion-dialog").then((m) => m.CookingCompletionDialog),
+  { loading: DialogLoading },
+);
+const FinishOverlay = dynamic(() => import("./finish-overlay").then((m) => m.FinishOverlay), {
+  loading: DialogLoading,
+});
+const Editor = dynamic(() => import("./flow-editor").then((m) => m.FlowEditor), { loading: DialogLoading });
+const Swap = dynamic(() => import("./substitution-drawer").then((m) => m.SubstitutionDrawer), {
+  loading: DialogLoading,
+});
+const BatchTools = dynamic(() => import("./batch-tools").then((m) => m.BatchTools), {
+  loading: DialogLoading,
+});
+const PrintRecipe = dynamic(() => import("./print-recipe").then((m) => m.PrintRecipe), {
+  loading: DialogLoading,
+});
+const tabs = [
+  { label: "Recipe", value: "recipe", Icon: BookOpen },
+  { label: "Flow", value: "flow", Icon: Waypoints },
+  { label: "Cook", value: "cook", Icon: CookingPot },
+] as const;
 
+export type CookShellProps = {
+  hasScan?: boolean;
+  hasSource?: boolean;
+  ownerId: string;
+  latest: Recipe;
+  context: ReturnType<typeof cookingContext>;
+  initialView: View;
+  explicitUnplanned: boolean;
+  pantry: Stock[];
+  policy: PantryPolicy;
+  nutrition: boolean;
+  history: CookHistory[];
+  revisions: { revision: string; replaced_at: string }[];
+  today: string;
+  timezone: string;
+  rating: number;
+  alerts: string[];
+  diners: Diner[];
+  starterYield?: number;
+};
 export function CookShell({
-  recipeId,
-  recipeName,
-  steps: initialSteps,
-  ingredients,
+  latest,
+  hasScan,
+  hasSource,
+  ownerId,
+  context,
+  initialView,
+  explicitUnplanned,
+  pantry,
+  policy,
+  history,
+  revisions,
+  today,
+  timezone,
+  rating,
+  alerts,
+  nutrition,
+  diners,
+  starterYield,
 }: CookShellProps) {
   const router = useRouter();
-  const [steps, setSteps] = useState(initialSteps);
-  const [i, setI] = useState(0);
-  const step = steps[i];
-  const [showAllIngredients, setShowAllIngredients] = useState(false);
-  // Set when the user clicks Done on the last step. Triggers the
-  // post-cook overlay where they can optionally upload a photo of the
-  // finished plate to replace the recipe's photo.
-  const [finished, setFinished] = useState(false);
-
-  // Cache the per-step ingredient matches so flipping pages stays
-  // instant — matching is O(steps × ingredients × text length) which
-  // is cheap, but no reason to recompute on each render.
-  const stepIngredients = useMemo(
-    () => steps.map((s) => matchIngredientsInStep(s.text, ingredients)),
-    [steps, ingredients],
+  const slot = context.target ?? null;
+  const initial = useMemo(
+    () => begin(ownerId, latest, slot, initialView),
+    [ownerId, latest, slot, initialView],
   );
-  const matchedForCurrent = step ? stepIngredients[i] : [];
-  const { remaining, running, toggle } = useCookTimer({
-    recipeId,
-    stepIndex: i,
-    timerSec: step?.timer_sec,
-  });
-  const [photoError, setPhotoError] = useState<{
-    stepIndex: number;
-    message: string;
-  } | null>(null);
-  const [photoBusy, setPhotoBusy] = useState(false);
-  const [uploadBusy, setUploadBusy] = useState(false);
-  const navBusy = photoBusy || uploadBusy;
-
-  function setStepPhoto(url: string | null) {
-    if (navBusy) return;
-    const stepIndex = i;
-    if (photoError?.stepIndex === stepIndex) setPhotoError(null);
-    const previous = steps[stepIndex]?.photo_url ?? null;
-    setSteps((prev) =>
-      prev.map((s, idx) =>
-        idx === stepIndex ? { ...s, photo_url: url } : s,
-      ),
-    );
-    if (url == null) {
-      setPhotoBusy(true);
-      clearStepPhoto({ recipeId, stepIndex }).then((r) => {
-        if (r && "error" in r && r.error) {
-          setSteps((cur) =>
-            cur.map((s, idx) =>
-              idx === stepIndex && s.photo_url == null
-                ? { ...s, photo_url: previous }
-                : s,
-            ),
-          );
-          setPhotoError({ stepIndex, message: r.error });
-        }
-      }).finally(() => setPhotoBusy(false));
+  const { session, patch, reset, volatile } = useSession(initial);
+  const sessions = useSessions(ownerId);
+  const [checking, setChecking] = useState(false);
+  const [checkedReader, markReader] = useState<boolean | null>(null);
+  const [requestedView, setView] = useState<View>(initialView);
+  const prepared = context.state === "leftover" || context.state === "recorded";
+  const view = prepared && requestedView === "cook" ? "flow" : requestedView;
+  const [referenceStep, selectReference] = useState("");
+  const [unplanned, setUnplanned] = useState(explicitUnplanned);
+  const [modal, open] = useState<"finish" | "photo" | "flow" | "batch" | "plan" | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [swap, setSwap] = useState<Line | null>(null);
+  const [selected, selectDiners] = useState(() => diners.map((d) => d.id));
+  const [awake, setAwake] = useState(false);
+  const [message, setMessage] = useState("");
+  const [busy, start] = useTransition();
+  const immersive = view === "cook";
+  const wake = useKeepAwake(awake && immersive);
+  const clock = useCookTimer(session, patch);
+  const recipe = prepared || session.recipe.revision === latest.revision ? latest : session.recipe;
+  const stale = latest.revision !== recipe.revision;
+  const owned = latest.owner_id === ownerId;
+  const slotChanged = !prepared && !!session.updatedAt && changedSlot(session.slot, slot);
+  const needsChoice = context.state === "choose" && context.choices.length > 0 && !unplanned;
+  const received = !!session.pending && history.some((b) => b.request_id === session.requestId);
+  const canFinish =
+    !session.recorded &&
+    !received &&
+    !slotChanged &&
+    (context.state === "planned" || (context.state === "choose" && !needsChoice));
+  const batch = prepared
+    ? (slot?.prepared_portions ?? slot?.batch_servings ?? latest.servings)
+    : session.batch;
+  const { items, chart, warnings } = useMemo(() => cookView(recipe, batch), [recipe, batch]);
+  const levels = useMemo(() => availability(items, pantry, policy), [items, pantry, policy]);
+  const short = levels.filter((l) => l.state === "short").length;
+  const uncertain = levels.filter((l) => l.state === "check").length;
+  const stocked = levels.filter((l) => l.state === "enough").length;
+  const { actions, ready } = chart;
+  const step = actions.find((a) => a.id === (prepared ? referenceStep : session.active)) ?? actions[0];
+  const last = history.find(
+    (b) => b.cook_note && (!prepared || b.plan_entry_id === (slot?.is_leftover_of ?? slot?.id)),
+  );
+  const started = !!(
+    session.done.length ||
+    session.checked.length ||
+    session.checkedUses?.length ||
+    session.timers.length ||
+    session.pending ||
+    session.awaitingReview
+  );
+  useEffect(() => {
+    // Delay by one frame to let the account-scoped browser store hydrate.
+    const token = requestAnimationFrame(() => openedRecipe(!!session.timers.length));
+    return () => cancelAnimationFrame(token);
+  }, [session.timers.length]);
+  const title = slot ? mealDay(slot) : unplanned ? "Unplanned batch" : "My recipes";
+  const editHref = "/recipes/" + recipe.id + "/edit" + (slot ? "?plan=" + slot.id : "");
+  function go(next: Action, detail = false) {
+    changingStep();
+    if (prepared) selectReference(next.id);
+    else patch({ active: next.id, view });
+    if (detail) document.getElementById("active-direction")?.scrollIntoView({ block: "start" });
+    else if (immersive) window.scrollTo(0, 0);
+  }
+  function show(next: View, bare = unplanned) {
+    setView(next);
+    if (!prepared && !saved && (session.updatedAt || next === "cook")) patch({ view: next });
+    const url = new URL(window.location.href);
+    url.searchParams.set("view", next);
+    if (bare) url.searchParams.set("unplanned", "1");
+    window.history.replaceState(null, "", url);
+    window.scrollTo(0, 0);
+  }
+  async function checkReader() {
+    setChecking(true);
+    markReader(await readerReady());
+    setChecking(false);
+  }
+  async function storeRecipe() {
+    if (needsChoice && !session.keep) {
+      setMessage("Choose a planned meal or an unplanned batch before saving offline.");
+      return;
+    }
+    const keep = !session.keep;
+    const result = patch({ keep, savedAt: keep ? Date.now() : undefined, view });
+    markReader(null);
+    if (!result.persisted) {
+      note("storage-error");
+      setMessage("No space for a saved copy. Keep this screen open.");
+      return;
+    }
+    setMessage("");
+    if (!keep) {
+      if (!started && !session.pinned) reset();
+      else setMessage("Removed from saved recipes. Reset cook to clear this device’s progress and timers.");
+      return;
+    }
+    await checkReader();
+  }
+  function pin() {
+    if (needsChoice) {
+      setMessage("Choose a planned meal or an unplanned batch before pinning.");
+      return;
+    }
+    if (!session.pinned && sessions.filter((s) => s.pinned).length >= 2) {
+      setMessage("Two dishes are pinned. Open one to unpin it first.");
+      return;
+    }
+    if (!patch({ pinned: !session.pinned, view }).persisted)
+      setMessage("Couldn’t pin the dish on this device.");
+    else setMessage("");
+  }
+  function clear() {
+    if (
+      (started || session.keep) &&
+      !window.confirm("Discard this session, timers, offline copy and any pending save?")
+    )
+      return;
+    reset();
+    setMessage("");
+    setSaved(false);
+  }
+  function finish() {
+    if (canFinish) {
+      patch({ view });
+      open("finish");
     }
   }
-
-  function goToStep(next: number) {
-    if (navBusy) return;
-    setI(next);
+  function close() {
+    open(null);
+    if (saved) {
+      setSaved(false);
+      show("recipe");
+      router.refresh();
+    }
   }
-
-  if (!step) {
-    return (
-      <main className="min-h-screen flex flex-col items-center justify-center gap-4 px-8 text-center">
-        <H size="lg">No steps to cook.</H>
-        <Link href={`/recipes/${recipeId}`}>
-          <Btn variant="primary">Back to recipe</Btn>
-        </Link>
-      </main>
-    );
+  function completed() {
+    if (!session.keep) {
+      reset();
+      return;
+    }
+    const clean = begin(ownerId, session.recipe, session.slot, "recipe");
+    const result = patch({
+      ...clean,
+      keep: true,
+      savedAt: session.savedAt,
+      recorded: !!session.slot,
+      pending: undefined,
+      awaitingReview: undefined,
+      requestId: crypto.randomUUID(),
+    });
+    if (!result.persisted) setMessage("Saved online. Check the offline copy before using it again.");
   }
-
-  const last = i === steps.length - 1;
-
-  return (
-    <main className="min-h-screen flex flex-col bg-paper">
-      <header className="flex items-center justify-between px-6 py-4 border-b border-ink-l/50">
-        {navBusy ? (
-          <span
-            className="flex items-center gap-2 text-ink-3 opacity-40 pointer-events-none"
-            aria-disabled="true"
-          >
-            <X size={18} strokeWidth={1.5} />
-            <span className="font-mono text-[11px] uppercase tracking-wider">Close</span>
-          </span>
-        ) : (
-          <Link
-            href={`/recipes/${recipeId}`}
-            className="flex items-center gap-2 text-ink-3 hover:text-ink"
-          >
-            <X size={18} strokeWidth={1.5} />
-            <span className="font-mono text-[11px] uppercase tracking-wider">Close</span>
-          </Link>
-        )}
-        <div className="text-center">
-          <Label>cook · {recipeName}</Label>
-          <Mono className="text-ink text-[14px]">
-            Step {i + 1} of {steps.length}
-          </Mono>
-        </div>
-        <div className="w-12" />
-      </header>
-
-      <section className="flex-1 flex flex-col items-center justify-center px-8 md:px-16 py-12 text-center max-w-3xl mx-auto w-full gap-8">
-        <H size="md" className="text-ink-3">
-          Step {i + 1}
-        </H>
-
-        {matchedForCurrent.length > 0 ? (
-          <div className="flex flex-wrap justify-center gap-2 max-w-2xl">
-            {matchedForCurrent.map((ing, idx) => (
-              <Chip key={`${ing.name}-${idx}`} variant="dim">
-                {formatIngredientChip(ing)}
-              </Chip>
-            ))}
-          </div>
-        ) : null}
-
-        <Body size="lg" className="text-ink text-[20px] md:text-[24px] leading-[1.45]">
-          {step.text}
-        </Body>
-
-        <StepPhotoControl
-          recipeId={recipeId}
-          stepIndex={i}
-          photoUrl={step.photo_url}
-          persistImmediately
-          disabled={photoBusy}
-          onBusyChange={setUploadBusy}
-          capture
-          size="lg"
-          className="items-center w-full"
-          onChange={setStepPhoto}
-        />
-        {photoError && photoError.stepIndex === i ? (
-          <Body size="sm" className="text-danger">
-            {photoError.message}
-          </Body>
-        ) : null}
-
-        {remaining != null ? (
-          <div className="flex items-center gap-3">
-            <Mono className="text-ink text-[40px] font-medium tabular-nums">
-              {Math.floor(remaining / 60)
-                .toString()
-                .padStart(2, "0")}
-              :
-              {(remaining % 60).toString().padStart(2, "0")}
-            </Mono>
-            <button
-              type="button"
-              onClick={toggle}
-              disabled={remaining <= 0}
-              className="p-3 rounded-full bg-card border border-ink-l hover:border-ink-3 transition-colors disabled:opacity-50"
-              aria-label={running ? "pause timer" : "start timer"}
-            >
-              {running ? <Pause size={18} /> : <Play size={18} />}
-            </button>
-          </div>
-        ) : null}
-
-        {ingredients.length > 0 ? (
-          <div className="w-full max-w-2xl border border-ink-l/40 rounded-card overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setShowAllIngredients((v) => !v)}
-              className="w-full flex items-center justify-between px-4 py-3 text-ink-3 hover:text-ink hover:bg-paper-2 transition-colors"
-            >
-              <span className="font-mono text-[10.5px] uppercase tracking-wider">
-                All ingredients ({ingredients.length})
-              </span>
-              {showAllIngredients ? (
-                <ChevronUp size={14} />
-              ) : (
-                <ChevronDown size={14} />
-              )}
-            </button>
-            {showAllIngredients ? (
-              <ul className="flex flex-col text-left">
-                {ingredients.map((ing, idx) => {
-                  const usedHere = matchedForCurrent.includes(ing);
-                  return (
-                    <li
-                      key={`all-${ing.name}-${idx}`}
-                      className="flex items-baseline justify-between gap-3 px-4 py-2 border-t border-ink-l/30 first:border-t-0"
-                    >
-                      <Body
-                        size="sm"
-                        className={usedHere ? "text-accent" : "text-ink"}
-                      >
-                        {ing.name}
-                      </Body>
-                      <Mono className="text-ink-2 text-[12px] tabular-nums shrink-0">
-                        {formatQuantity(ing.qty)} {ing.unit}
-                      </Mono>
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : null}
-          </div>
-        ) : null}
-      </section>
-
-      <footer className="flex items-center justify-between gap-4 px-6 py-6 border-t border-ink-l/50 max-w-3xl mx-auto w-full">
-        <Btn
-          variant="outline"
-          onClick={() => goToStep(Math.max(0, i - 1))}
-          disabled={i === 0 || navBusy}
-        >
-          <ChevronLeft size={16} /> Back
-        </Btn>
-        {last ? (
-          <Btn
-            variant="primary"
-            size="lg"
-            onClick={() => setFinished(true)}
-            full
-            disabled={navBusy}
-          >
-            Done
-          </Btn>
-        ) : (
-          <Btn
-            variant="primary"
-            size="lg"
-            onClick={() => goToStep(Math.min(steps.length - 1, i + 1))}
-            full
-            disabled={navBusy}
-          >
-            Next <ChevronRight size={16} />
-          </Btn>
-        )}
-      </footer>
-
-      {finished ? (
-        <FinishOverlay
-          recipeId={recipeId}
-          onClose={() => router.push(`/recipes/${recipeId}`)}
-        />
-      ) : null}
-    </main>
-  );
-}
-
-// Post-cook overlay. Asks the user if they want to capture a photo of
-// the finished dish — if they do, it replaces the recipe's photo. Pure
-// upgrade for AI-photo recipes that don't quite look right; the user
-// gets a real photo of what they actually made into their library.
-//
-// On mobile the file input's `capture="environment"` attribute opens
-// the rear camera directly. On desktop it falls back to the file
-// picker.
-function FinishOverlay({
-  recipeId,
-  onClose,
-}: {
-  recipeId: string;
-  onClose: () => void;
-}) {
-  const fileRef = useRef<HTMLInputElement>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [base64, setBase64] = useState<string | null>(null);
-  const [filename, setFilename] = useState<string | null>(null);
-  const [contentType, setContentType] = useState<string | null>(null);
-  const [pending, start] = useTransition();
-  const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
-
-  function pickFile(file: File) {
-    setError(null);
-    setFilename(file.name);
-    setContentType(file.type);
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = reader.result as string;
-      setPreviewUrl(result);
-      setBase64(result.split(",")[1] ?? "");
-    };
-    reader.onerror = () => setError("Couldn't read that file.");
-    reader.readAsDataURL(file);
+  function onCheck(id: string) {
+    patch({ checked: toggle(session.checked, id), view });
   }
-
-  function save() {
-    if (!base64 || !filename) return;
-    setError(null);
+  function adopt() {
+    if (started && !window.confirm("Use the new starter and discard this local cooking session?")) return;
     start(async () => {
-      const r = await uploadRecipePhoto({
-        recipeId,
-        filename,
-        base64,
-        contentType: contentType ?? "image/jpeg",
-      });
-      if ("error" in r && r.error) {
-        setError(r.error);
-        return;
+      try {
+        const result = await adoptStarter(latest.id, latest.revision);
+        if ("error" in result) setMessage(result.error);
+        else {
+          reset();
+          router.refresh();
+        }
+      } catch {
+        setMessage("Couldn’t update this starter. Try again.");
       }
-      setSaved(true);
-      // Brief beat so the user sees the "saved" state before the route
-      // change snaps them back to the recipe.
-      setTimeout(onClose, 600);
     });
   }
+  const activeStep = step && (
+    <CookingStep
+      actions={actions}
+      step={step}
+      attachment={
+        owned && !stale && !prepared && step.step.id ? (
+          <StepPhotoControl
+            key={step.id}
+            recipeId={recipe.id}
+            revision={recipe.revision}
+            stepId={step.step.id}
+            number={step.number}
+            photoUrl={step.step.photo_url}
+          />
+        ) : (
+          <StepPhoto number={step.number} url={step.step.photo_url} />
+        )
+      }
+      session={session}
+      clock={clock}
+      go={go}
+      items={items}
+      onCheck={onCheck}
+      onUse={(id) => patch({ ...toggleStepCheck(session, actions, step, id), view })}
+      canFinish={canFinish}
+      finish={finish}
+      immersive={immersive}
+      advance={(next) => {
+        changingStep();
+        patch({ active: next.id, done: Array.from(new Set([...session.done, step.id])), view });
+        if (immersive) window.scrollTo(0, 0);
+      }}
+    />
+  );
+  const readable = (
+    <section className="recipe-text">
+      <div>
+        <h2>Ingredients</h2>
+        <IngredientList
+          ingredients={items}
+          checked={session.checked}
+          onCheck={prepared ? undefined : onCheck}
+          onSwap={prepared ? undefined : setSwap}
+          levels={prepared ? undefined : levels}
+        />
+      </div>
+      <div>
+        <h2>Method</h2>
+        <ol>
+          {actions.map((a, i) => (
+            <li key={a.id}>
+              {a.step.section && actions[i - 1]?.step.section !== a.step.section && (
+                <h3 className="font-semibold mb-3">{a.step.section}</h3>
+              )}
+              <StepPhoto number={a.number} url={a.step.photo_url} />
+              {prepared ? (
+                <div className="method-line">
+                  <span className="step-numeral">{a.number}</span>
+                  <span className="cookbook">{a.text}</span>
+                </div>
+              ) : (
+                <button
+                  className="method-line"
+                  aria-current={a.id === step.id ? "step" : undefined}
+                  onClick={() => {
+                    patch({ active: a.id, view: "cook" });
+                    show("cook");
+                  }}
+                >
+                  <span className="step-numeral">{a.number}</span>
+                  <span className="cookbook">{a.text}</span>
+                </button>
+              )}
+            </li>
+          ))}
+        </ol>
+      </div>
+    </section>
+  );
 
   return (
-    <div className="fixed inset-0 z-50 bg-paper/95 backdrop-blur-sm flex items-center justify-center px-6 py-10">
-      <div className="max-w-md w-full flex flex-col items-center gap-6 text-center">
-        <Label>finished cooking</Label>
-        <H size="lg">Nice work.</H>
-        <Body size="sm" dim>
-          Snap a quick photo of what you made — it&apos;ll replace the
-          recipe&apos;s photo so your library shows the real thing.
-          Skip if you&apos;re not feeling it.
-        </Body>
-
-        <input
-          ref={fileRef}
-          type="file"
-          accept="image/jpeg,image/png,image/webp,image/gif"
-          capture="environment"
-          className="hidden"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) pickFile(f);
-            e.target.value = "";
-          }}
-        />
-
-        {previewUrl ? (
-          <div className="w-full flex flex-col gap-3">
-            <div className="w-full aspect-square rounded-card overflow-hidden border border-ink-l bg-paper-2">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={previewUrl}
-                alt="finished dish"
-                className="w-full h-full object-cover"
-              />
-            </div>
-            <div className="flex items-center gap-2">
-              <Btn
-                variant="primary"
-                onClick={save}
-                disabled={pending || saved}
-                full
-              >
-                <span className="inline-flex items-center justify-center gap-1.5">
-                  {saved ? (
-                    <>
-                      <Check size={16} /> Saved
-                    </>
-                  ) : (
-                    <>{pending ? "Saving…" : "Use as recipe photo"}</>
-                  )}
+    <article className="kitchen" data-cook-mode={immersive ? "active" : "off"} data-view={view}>
+      <header className="kitchen-header">
+        <div className="flex gap-2 items-center justify-between">
+          {immersive ? (
+            <button className="tool-button" onClick={() => show("flow")} aria-label="Close cook mode">
+              <X size={22} />
+            </button>
+          ) : (
+            <Link
+              href={slot ? "/plan?week=" + slot.date : "/recipes"}
+              className="tool-button"
+              aria-label={slot ? "Back to plan" : "Back to library"}
+            >
+              <ArrowLeft size={20} />
+            </Link>
+          )}
+          <span className="kitchen-wordmark">
+            <Flame size={25} strokeWidth={1.6} />
+            Hestia
+          </span>
+          <span className="text-ink-3 text-sm ml-auto text-right">{title}</span>
+          {immersive ? (
+            <button
+              className="tool-button"
+              onClick={() => setAwake(!awake)}
+              title="Keep screen awake"
+              aria-label="Keep screen awake"
+              aria-pressed={awake}
+            >
+              <Monitor size={19} />
+            </button>
+          ) : (
+            <button
+              className="tool-button"
+              aria-label="Print recipe"
+              title="Print recipe"
+              onClick={() => show("print")}
+            >
+              <Printer size={19} />
+            </button>
+          )}
+        </div>
+        <div className="recipe-lead">
+          <div className="grow min-w-0">
+            <h1>{recipe.name}</h1>
+            <div className="recipe-meta">
+              {prepared ? (
+                <span>
+                  <Utensils size={17} />
+                  {slot?.prepared_portions ? "Original batch" : "Recipe yield"} · {portionsLabel(batch)}
                 </span>
-              </Btn>
-              <Btn
-                variant="outline"
-                onClick={() => {
-                  setPreviewUrl(null);
-                  setBase64(null);
-                  setFilename(null);
-                  setContentType(null);
-                }}
-                disabled={pending || saved}
-              >
-                Retake
-              </Btn>
+              ) : (
+                <>
+                  {!!recipe.time_min && (
+                    <span>
+                      <Clock size={17} />
+                      {recipe.time_min} min
+                    </span>
+                  )}
+                  <button
+                    onClick={() => open("batch")}
+                    aria-label={"Change batch, serves " + quantity(batch)}
+                  >
+                    <Utensils size={17} /> Serves {quantity(batch)} <SlidersHorizontal size={15} />
+                  </button>
+                </>
+              )}
             </div>
           </div>
-        ) : (
-          <Btn
-            variant="primary"
-            size="lg"
-            onClick={() => fileRef.current?.click()}
-            full
-          >
-            <span className="inline-flex items-center justify-center gap-2">
-              <Camera size={18} /> Take a photo
-            </span>
-          </Btn>
+          {recipe.photo_url && !immersive ? (
+            <div className="recipe-photo">
+              <FoodImage height={120} src={recipe.photo_url} name={recipe.name} showLabel={false} />
+            </div>
+          ) : (
+            <PodArt />
+          )}
+        </div>
+        {!prepared && !immersive && view !== "print" && (
+          <div className="meal-tools">
+            <details>
+              <summary>
+                {short || uncertain
+                  ? [
+                      short && "Need " + short + (short === 1 ? " item" : " items"),
+                      uncertain && "Check " + uncertain,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")
+                  : stocked === items.length && stocked
+                    ? "In stock"
+                    : "Check inventory"}
+              </summary>
+              <div>
+                <p className="text-ink-3 text-sm">
+                  For this batch · {stocked} of {items.length} ingredient lines covered by measured stock
+                </p>
+                <ul>
+                  {levels.map((level, i) =>
+                    level.state === "enough" ? null : (
+                      <li className="flex gap-3 justify-between py-2 border-b border-ink-l" key={items[i].id}>
+                        <span>{items[i].name}</span>
+                        <span className="text-right text-ink-2">{level.label}</span>
+                      </li>
+                    ),
+                  )}
+                </ul>
+                <Link className="min-h-11 inline-flex items-center underline" href="/inventory">
+                  Update inventory
+                </Link>
+              </div>
+            </details>
+            {(!slot || context.state === "planned") && (
+              <button onClick={() => open("plan")}>
+                <CalendarPlus size={17} />
+                {slot ? "Edit meal" : "Plan"}
+              </button>
+            )}
+            <Link href={slot ? "/shop?week=" + slot.date : "/shop"}>
+              <ShoppingBasket size={17} />
+              Shop
+            </Link>
+          </div>
         )}
+        <MealContext
+          context={context}
+          id={recipe.id}
+          unplanned={unplanned}
+          onUnplanned={() => {
+            setUnplanned(true);
+            show("cook", true);
+          }}
+        />
+      </header>
+      <nav className="view-nav" aria-label="Recipe format">
+        {tabs
+          .filter((t) => !prepared || t.value !== "cook")
+          .map(({ Icon, label, value }) => (
+            <button key={value} aria-pressed={view === value} onClick={() => show(value)}>
+              <Icon size={19} />
+              {label}
+            </button>
+          ))}
+      </nav>
+      {!prepared && view !== "print" && sessions.some((s) => s.pinned) && (
+        <PinnedDishes current={session} sessions={sessions} />
+      )}
+      {!prepared && (
+        <TimerStrip
+          clock={clock}
+          actions={actions}
+          go={(a) => {
+            go(a);
+            show("cook");
+          }}
+        />
+      )}
+      {wake === "on" && <p className="text-sm text-success">Keeping screen awake while Cook is open.</p>}
+      {wake === "unavailable" && <p role="status">This browser couldn’t keep the screen awake.</p>}
+      {volatile && (
+        <p role="alert" className="text-danger">
+          Storage is unavailable. Keep this page open to retain progress.
+        </p>
+      )}
+      {alerts.length > 0 && (
+        <p className="kitchen-note">
+          Check household exclusions · {alerts.join(", ")}. Review ingredients and labels before cooking.
+        </p>
+      )}
+      {(slotChanged || stale) && (
+        <div className="kitchen-note">
+          {slotChanged
+            ? "The planned day, meal or batch changed. Review before recording."
+            : "You’re cooking an earlier version. Your amounts are unchanged."}
+          <button className="underline block min-h-11" onClick={clear}>
+            Start over with current recipe and meal
+          </button>
+        </div>
+      )}
+      {received && !saved && (
+        <p className="kitchen-note">
+          This batch was already received.{" "}
+          <button className="min-h-11 underline" onClick={completed}>
+            Clear pending save
+          </button>
+        </p>
+      )}
+      {(session.pending || session.awaitingReview) && !received && !saved && (
+        <div role="status" className="kitchen-note">
+          {session.pending
+            ? "Cooking save pending on this device."
+            : "You finished offline. Review portions before saving."}
+          {canFinish && (
+            <button className="underline min-h-11 ml-2" onClick={finish}>
+              {session.pending ? "Review and retry" : "Review and save"}
+            </button>
+          )}
+        </div>
+      )}
+      {!prepared && !recipe.yield_confirmed && (
+        <div className="kitchen-note">
+          Check the original yield of {recipe.servings} before scaling.
+          {starterYield && owned && (
+            <p>
+              Reviewed starter · {starterYield} {starterYield === 1 ? "portion" : "portions"}. The previous
+              version stays in your history.
+              <button className="kitchen-action mt-2 block" disabled={busy} onClick={adopt}>
+                Adopt starter yield and flow
+              </button>
+            </p>
+          )}
+        </div>
+      )}
+      {!prepared && warnings.length > 0 && (
+        <details className="kitchen-details amount-advice">
+          <summary>
+            Scaled from {recipe.servings} {recipe.servings === 1 ? "portion" : "portions"} · Check amounts
+          </summary>
+          {warnings.map((w) => (
+            <p key={w}>{w}</p>
+          ))}
+        </details>
+      )}
+      {last && !immersive && view !== "print" && (
+        <p className="kitchen-note">
+          <strong>{prepared ? "Batch note" : "Last time"}</strong> · {last.cook_note}
+        </p>
+      )}
+      {message && (
+        <p role="status" className="py-2 text-warm">
+          {message}
+        </p>
+      )}
 
-        <button
-          type="button"
-          onClick={onClose}
-          disabled={pending}
-          className="text-ink-3 hover:text-ink text-[13px] underline underline-offset-2 disabled:opacity-50"
-        >
-          Skip — close cook mode
-        </button>
-
-        {error ? (
-          <Body size="xs" className="text-danger">
-            {error}
-          </Body>
-        ) : null}
-      </div>
-    </div>
+      {view === "print" && <PrintRecipe recipe={recipe} items={items} actions={actions} batch={batch} />}
+      {view === "recipe" && readable}
+      {view === "flow" && (
+        <>
+          {ready && step ? (
+            <FlowChart actions={actions} active={step?.id} done={prepared ? [] : session.done} select={go} />
+          ) : (
+            <div className="kitchen-note">
+              <strong>{recipe.flow_json ? "Flow needs review" : "No reviewed flow yet"}</strong>
+              <p>
+                {prepared
+                  ? "Read the original method below."
+                  : "Read the original method below or open Cook to follow it step by step."}
+              </p>
+              {chart.issues.map((issue, i) => (
+                <p key={i}>{issue}</p>
+              ))}
+            </div>
+          )}
+          {!prepared && owned && actions.length > 0 && !stale && (
+            <button className="mt-2 kitchen-action" onClick={() => open("flow")}>
+              <Waypoints size={18} />
+              {recipe.flow_json ? "Edit flow" : "Link ingredients and steps"}
+            </button>
+          )}
+          {ready && step ? (
+            <section className="flow-selection" id="active-direction">
+              <div className="flex flex-wrap justify-between items-center gap-2">
+                <h2 className="font-display text-2xl">{step.title || "Directions"}</h2>
+                {!prepared && (
+                  <button className="kitchen-action" onClick={() => show("cook")}>
+                    <ChefHat size={17} /> Cook from here
+                  </button>
+                )}
+              </div>
+              {prepared ? <p className="cookbook my-3">{step.text}</p> : activeStep}
+              <details className="kitchen-details">
+                <summary>All steps and ingredients in order</summary>
+                {readable}
+              </details>
+            </section>
+          ) : (
+            readable
+          )}
+        </>
+      )}
+      {immersive && activeStep}
+      {!step && (
+        <p role="status" className="py-6">
+          This recipe has no steps yet. Add directions to start cooking.
+        </p>
+      )}
+      {!immersive && view !== "print" && (
+        <>
+          <div className="recipe-actions">
+            {!prepared && view === "recipe" && !!step && (
+              <button className="kitchen-action kitchen-primary" onClick={() => show("cook")}>
+                <CookingPot size={18} /> {started ? "Resume" : "Start cooking"}
+              </button>
+            )}
+            {prepared && (
+              <Link className="kitchen-action" href={"/recipes/" + recipe.id}>
+                <BookOpen size={16} /> Current recipe
+              </Link>
+            )}
+            {!prepared && owned && (
+              <Link className="kitchen-action" href={editHref}>
+                <Pencil size={16} /> Edit
+              </Link>
+            )}
+          </div>
+          <StarRating recipeId={recipe.id} label={recipe.name} initialRating={rating} size={21} />
+          {nutrition && (
+            <section className="my-3 text-ink-2">
+              <strong>Per portion · {recipe.nutrition_source || "unknown"}</strong>
+              <p>
+                {recipe.kcal ?? "—"} kcal · {recipe.protein ?? "—"} g protein · {recipe.carbs ?? "—"} g carbs
+                · {recipe.fat ?? "—"} g fat
+              </p>
+            </section>
+          )}
+          {!!recipe.tips_json?.length && <TipsList tips={recipe.tips_json} />}
+          {!!recipe.family_notes_json?.length && <FamilyNotes notes={recipe.family_notes_json} />}
+          {!prepared && (
+            <>
+              <RecipeNotes
+                key={latest.revision}
+                recipe={latest}
+                history={history}
+                owned={owned}
+                timezone={timezone}
+              />
+              <SourceVersions
+                recipe={latest}
+                hasSource={!!hasSource && owned}
+                hasScan={!!hasScan && owned}
+                timezone={timezone}
+                revisions={revisions}
+              />
+            </>
+          )}
+        </>
+      )}
+      {view !== "print" && (!prepared || session.keep || session.pinned || session.pending) && (
+        <div className="recipe-actions">
+          {(!prepared || session.keep) && (
+            <button
+              className="kitchen-action"
+              aria-pressed={session.keep}
+              disabled={checking}
+              onClick={storeRecipe}
+            >
+              <Download size={17} />
+              {session.keep ? "Remove offline copy" : "Keep offline"}
+            </button>
+          )}
+          {(!prepared || session.pinned) && (
+            <button className="kitchen-action" aria-pressed={session.pinned} onClick={pin}>
+              <Pin size={16} />
+              {session.pinned ? "Unpin" : "Pin dish"}
+            </button>
+          )}
+          {session.updatedAt > 0 && (
+            <button className="kitchen-action" onClick={clear}>
+              <RotateCcw size={17} /> Reset cook
+            </button>
+          )}
+          {session.keep && !volatile && !checking && checkedReader !== true && (
+            <button className="kitchen-action" onClick={checkReader}>
+              Check offline access
+            </button>
+          )}
+          {session.keep && session.savedAt && !volatile && (
+            <p className="w-full text-sm text-ink-3">
+              {checking
+                ? "Checking the offline reader…"
+                : checkedReader === false
+                  ? "This browser hasn’t cached the reader. Keep this page open or reconnect and retry."
+                  : checkedReader
+                    ? "Ready offline"
+                    : "Saved on this device"}{" "}
+              · {new Date(session.savedAt).toLocaleString("en-US", { timeZone: timezone })}{" "}
+              <a href="/offline-cook.html" className="underline">
+                Open saved recipes
+              </a>
+            </p>
+          )}
+        </div>
+      )}
+      {modal === "flow" && (
+        <Editor
+          recipe={latest}
+          initialStep={step.id}
+          onClose={() => open(null)}
+          onSaved={() => {
+            if (!started) reset();
+            open(null);
+            router.refresh();
+          }}
+        />
+      )}
+      {(modal === "batch" || modal === "plan") && (
+        <BatchTools
+          id={recipe.id}
+          today={today}
+          yieldSize={recipe.servings}
+          batch={batch}
+          slot={context.state === "planned" ? slot : null}
+          started={started}
+          plan={modal === "plan"}
+          household={diners.length}
+          onClose={() => open(null)}
+          onChoose={(size, updated) => {
+            patch({ batch: size, slot: updated ? { ...updated, cook_label: null } : null, view });
+            open(null);
+          }}
+        />
+      )}
+      {swap && (
+        <Swap
+          key={swap.id}
+          open
+          recipeName={recipe.name}
+          ingredient={swap.name}
+          diners={diners}
+          selected={selected}
+          onSelect={selectDiners}
+          onClose={() => setSwap(null)}
+        />
+      )}
+      {modal === "finish" && (
+        <Completion
+          recipeId={recipe.id}
+          planEntryId={session.slot?.id ?? null}
+          servings={batch}
+          members={diners.slice(1)}
+          profileName={diners[0].name}
+          initialDate={session.slot?.date ?? today}
+          initialSlot={session.slot?.slot ?? "dinner"}
+          timezone={timezone}
+          requestId={session.requestId}
+          revision={recipe.revision}
+          plannedBatch={session.slot?.batch_servings ?? null}
+          cookLabel={slot?.cook_label ?? ""}
+          optional={items.filter((i) => i.optional)}
+          checked={session.checked}
+          preparedAt={session.awaitingReview}
+          retry={session.pending}
+          onQueue={(pending) => patch({ pending }).persisted}
+          onRecorded={() => {
+            setSaved(true);
+            completed();
+          }}
+          onClose={close}
+          onContinue={() => open("photo")}
+        />
+      )}
+      {modal === "photo" && (
+        <FinishOverlay
+          recipeId={recipe.id}
+          onClose={() => {
+            if (!saved) show("recipe");
+            close();
+          }}
+        />
+      )}
+    </article>
   );
 }

@@ -3,7 +3,7 @@
 // simultaneous cooking).
 
 import { z } from "zod";
-import { withBaseSystem } from "./system";
+import { withBaseSystem, nutritionModeInstruction } from "./system";
 
 export const SundayPrepSchema = z.object({
   total_minutes: z.number().int().min(30).max(180),
@@ -56,9 +56,11 @@ export const SundayPrepSchema = z.object({
 export type SundayPrepPlan = z.infer<typeof SundayPrepSchema>;
 
 export function sundayPrepPrompt(args: {
+  nutrition_tracking?: boolean;
   goal: string | null;
   protein_target: number | null;
   dietary_restrictions: string[];
+  allergies:string[];
   pantry_hints: string[];
   user_request?: string;
 }) {
@@ -70,7 +72,9 @@ Output should cover ~5 lunches + ~3 dinners, with sensible base ingredients
 that overlap across meals.
 
 Constraints:
+${nutritionModeInstruction(args.nutrition_tracking)}
 - US-based user. Use US units (cup, tbsp, tsp, oz, lb).
+${args.allergies.length ? `- Exclude all household allergies from every dish and tip: ${args.allergies.join(", ")}.` : ""}
 ${args.dietary_restrictions.length ? `- Respect dietary preferences: ${args.dietary_restrictions.join(", ")}.` : ""}
 ${args.goal ? `- Aligned with goal: ${args.goal}.` : ""}
 ${args.protein_target ? `- Bias protein density (target ${args.protein_target}g/day).` : ""}

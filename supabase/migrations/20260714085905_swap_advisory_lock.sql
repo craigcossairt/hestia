@@ -1,8 +1,4 @@
 -- Migration 0024 — serialize meal-plan swaps per user (advisory lock)
---
--- CodeRabbit: reciprocal concurrent swaps can lock source/target rows in
--- opposite order and deadlock. Take a transaction-scoped advisory lock
--- keyed by auth.uid() before touching either row.
 
 create or replace function swap_or_move_meal_plan_entry(
   p_from_id uuid,
@@ -22,8 +18,6 @@ begin
     raise exception 'not authenticated';
   end if;
 
-  -- Serialize all move/swap work for this user for the duration of the
-  -- transaction so two reciprocal swaps cannot deadlock on row locks.
   perform pg_advisory_xact_lock(hashtextextended(v_uid::text, 0));
 
   if p_to_slot is null or p_to_slot not in (

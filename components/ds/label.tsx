@@ -9,7 +9,7 @@ export function Label({ accent = false, as: Tag = "div", className, children, ..
   return (
     <Tag
       className={cn(
-        "font-mono text-[10.5px] tracking-[1.4px] uppercase font-medium",
+        "font-sans text-[13px] tracking-[.01em] first-letter:uppercase font-medium",
         accent ? "text-accent" : "text-ink-3",
         className,
       )}
