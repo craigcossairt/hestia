@@ -84,3 +84,7 @@ The app router and server actions live in [app](./app), interactive controls in 
 ## Contributing and license
 
 This is a personal project. Please open an issue before starting a contribution. See [CONTRIBUTING.md](./CONTRIBUTING.md), [SECURITY.md](./SECURITY.md) and the [MIT license](./LICENSE). You're welcome to use the name Hestia for a fork, though a distinct name can help people recognize your project.
+
+## Support Hestia
+
+<a href="https://ko-fi.com/craigcossairt"><img src="./docs/ko-fi.avif" width="180" alt="Support Hestia on Ko-fi"></a>
