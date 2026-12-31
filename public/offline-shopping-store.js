@@ -175,10 +175,19 @@ export async function syncOfflineShopping() {
       // Signed out or a changed account: the save below reports it.
       else clockKnown = false;
     }
+    // The account or the saved list can change while the clock is checked. Its
+    // revisions start again, so they would match changes that are not these.
+    const now = getOfflineIdentity();
+    if (now.ownerId !== identity.ownerId || now.epoch !== identity.epoch)
+      throw new Error("Account changed while syncing. Reopen your saved list.");
     const latest = readOfflineShopping();
-    const timed = clockKnown ? timeChanges(sent, behind, serverNow, latest?.lastSentAt) : sent;
+    if (latest?.savedAt !== snapshot.savedAt) {
+      syncing = false;
+      return await syncOfflineShopping();
+    }
+    const timed = clockKnown ? timeChanges(sent, behind, serverNow, latest.lastSentAt) : sent;
     // Kept before saving, because a save can succeed even if its reply is lost.
-    if (latest && timed.length && clockKnown)
+    if (timed.length && clockKnown)
       write({
         ...latest,
         queue: latest.queue.map((change) => timed.find((done) => done.revision === change.revision) ?? change),

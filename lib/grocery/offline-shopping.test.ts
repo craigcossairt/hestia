@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyOfflineCheckoff, acknowledgeOfflineChanges, checkOfflineItem, setOfflineIdentity, getOfflineIdentity, saveOfflineShopping, purgeOfflineHouseholdData, readOfflineShopping, syncOfflineShopping, timeChanges } from "../../public/offline-shopping-store.js";
+import { applyOfflineCheckoff, acknowledgeOfflineChanges, checkOfflineItem, setOfflineIdentity, getOfflineIdentity, saveOfflineShopping, purgeOfflineHouseholdData, readOfflineShopping, removeSavedList, syncOfflineShopping, timeChanges } from "../../public/offline-shopping-store.js";
 test("an older sync completion never clears a newer checkoff", () => {
   const initial = { ownerId: "one", savedAt: "2026-11-06", revision: 0,
     items: [{ key: "milk", name: "Milk", qty: 1, unit: "carton", aisle: "dairy", checked: false }], queue: [] };
@@ -14,14 +14,14 @@ test("an older sync completion never clears a newer checkoff", () => {
 });
 
 // Runs the real sync against a stand-in server and returns the times it was sent.
-async function syncWith(options: { clock?: number; slow?: number; newer?: object[]; during?: () => void; slowReply?: number; slowSecondReply?: number; failFirst?: boolean; signedOutFirst?: boolean; noTime?: boolean; loseReply?: boolean }) {
+async function syncWith(options: { clock?: number; slow?: number; newer?: object[]; during?: () => void; duringClock?: () => void; slowReply?: number; slowSecondReply?: number; failFirst?: boolean; signedOutFirst?: boolean; noTime?: boolean; loseReply?: boolean }) {
   const kept = { now: Date.now, fetch: globalThis.fetch };
   const values = new Map<string, string>();
   const real = 1_800_000_000_000;
   let elapsed = 0;
   let answered = 0;
   let stored = { at: 0, checked: false };
-  let sent: { at: number; checked: boolean }[] = [];
+  let sent: { key: string; at: number; checked: boolean }[] = [];
   Object.assign(globalThis, {
     window: new EventTarget(),
     localStorage: {
@@ -38,6 +38,9 @@ async function syncWith(options: { clock?: number; slow?: number; newer?: object
       if (options.signedOutFirst && !init?.body) return new Response(null, { status: 401 });
       if (!init?.body) {
         answered = now - real;
+        const interrupt = options.duringClock;
+        options.duringClock = undefined;
+        interrupt?.();
         return Response.json({ now });
       }
       sent = JSON.parse(init.body).changes;
@@ -67,7 +70,7 @@ async function syncWith(options: { clock?: number; slow?: number; newer?: object
     }
     if (options.failFirst || options.loseReply) await assert.rejects(syncOfflineShopping());
     else await syncOfflineShopping();
-    const off = sent[0].at - real;
+    const off = (sent[0]?.at ?? NaN) - real;
     const latestPossible = answered;
     if (options.failFirst || options.loseReply) {
       Object.assign(options, { failFirst: false, loseReply: false, signedOutFirst: false, slowReply: 100 });
@@ -79,7 +82,7 @@ async function syncWith(options: { clock?: number; slow?: number; newer?: object
       checkOfflineItem("milk", false);
       await syncOfflineShopping();
     }
-    return { off, latestPossible, stored, last: sent[0].at - real, saved: readOfflineShopping()! };
+    return { off, latestPossible, stored, sent, last: sent[0].at - real, saved: readOfflineShopping()! };
   } finally {
     Date.now = kept.now;
     globalThis.fetch = kept.fetch;
@@ -158,6 +161,37 @@ test("a late reply does not undo a checkoff another tab made and synced", async 
     },
   });
   assert.equal(saved.items[0].checked, true);
+});
+
+const saveBread = (ownerId: string) => {
+  const bread = { key: "bread", name: "Bread", qty: 1, unit: "loaf", aisle: "bakery", checked: false };
+  saveOfflineShopping(ownerId, [bread], getOfflineIdentity().epoch, "2026-12-28");
+  checkOfflineItem("bread", true);
+};
+
+test("switching accounts during the clock check leaves the new account's checkoffs alone", async () => {
+  const { sent } = await syncWith({
+    failFirst: true,
+    duringClock: () => {
+      setOfflineIdentity("two");
+      saveBread("two");
+    },
+  });
+  assert.deepEqual(sent.map((change) => change.key), ["bread"]);
+});
+
+test("a list replaced during the clock check keeps and sends its own checkoffs", async () => {
+  const { sent, saved } = await syncWith({
+    duringClock: () => {
+      removeSavedList();
+      saveBread("one");
+      // Saved in the same millisecond here, which cannot happen on a phone.
+      const key = "hestia:offline-shopping:one";
+      localStorage.setItem(key, JSON.stringify({ ...readOfflineShopping(), savedAt: "later" }));
+    },
+  });
+  assert.deepEqual(sent.map((change) => change.key), ["bread"]);
+  assert.equal(saved.queue.length, 0);
 });
 
 test("an in-flight save cannot restore a signed-out or replaced identity", () => {
