@@ -16,6 +16,8 @@ type Phone = "phone" | "tablet";
 type Row = { key: string; checked: boolean; made_at: string };
 
 let table = new Map<string, { checked: boolean; at: number }>();
+// The next save by this phone goes through, but its reply never arrives.
+const loseReply = { phone: false, tablet: false };
 // One second passes per checkoff, so "made last" is never a tie.
 let clock = 0;
 const realNow = Date.now;
@@ -67,21 +69,28 @@ function on<T>(who: Phone, run: (store: Store) => T): T {
   return current.run(who, () => run(stores[who]));
 }
 
-type Act = { op: "check"; who: Phone; key: string; checked: boolean } | { op: "sync"; who: Phone };
+type Act = { op: "check"; who: Phone; key: string; checked: boolean } | { op: "sync"; who: Phone; loseReply?: boolean };
 type Snap = { server: Record<string, boolean>; pending: Record<Phone, number> };
 
 const shopping = host<object, Act, null, Snap>({
   open() {
     table = new Map(ITEMS.map((key) => [key, { checked: false, at: 0 }]));
     clock = realNow();
+    Object.assign(loseReply, { phone: false, tablet: false });
     Date.now = () => clock + CLOCK_ERROR[current.getStore() ?? "server"];
     Object.assign(globalThis, {
       window: new EventTarget(),
       fetch: (path: string, init: RequestInit) => {
         const request = new Request(ORIGIN + path, { ...init, headers: { ...init.headers, origin: ORIGIN } }) as never;
-        return init.method === "POST"
-          ? current.run("slow save", () => POST(request))
-          : current.run("server", () => GET(request));
+        if (init.method !== "POST") return current.run("server", () => GET(request));
+        const who = current.getStore() as Phone;
+        const lost = loseReply[who];
+        loseReply[who] = false;
+        return current.run("slow save", async () => {
+          const response = await POST(request);
+          if (lost) throw new TypeError("Failed to fetch");
+          return response;
+        });
       },
     });
     Object.defineProperty(globalThis.navigator, "onLine", { configurable: true, value: true });
@@ -99,7 +108,12 @@ const shopping = host<object, Act, null, Snap>({
     if (action.op === "check") {
       clock += 1000;
       on(action.who, (store) => store.checkOfflineItem(action.key, action.checked));
-    } else await on(action.who, (store) => store.syncOfflineShopping());
+    } else {
+      loseReply[action.who] = action.loseReply ?? false;
+      await on(action.who, (store) => store.syncOfflineShopping()).catch((error) => {
+        if (error.message !== "Failed to fetch") throw error;
+      });
+    }
     return null;
   },
   observe: () => ({
@@ -123,6 +137,7 @@ export default test<Act, State, { shopping: typeof shopping }>({
   choices: () =>
     (["phone", "tablet"] as const).flatMap((who): Choice<Act>[] => [
       choice<Act>({ op: "sync", who }, 2),
+      choice<Act>({ op: "sync", who, loseReply: true }),
       ...ITEMS.flatMap((key) => [true, false].map((checked) => choice<Act>({ op: "check", who, key, checked }))),
     ]),
   act(w, action) {

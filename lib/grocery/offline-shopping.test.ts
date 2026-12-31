@@ -14,13 +14,14 @@ test("an older sync completion never clears a newer checkoff", () => {
 });
 
 // Runs the real sync against a stand-in server and returns the times it was sent.
-async function syncWith(options: { clock?: number; slow?: number; newer?: object[]; during?: () => void; slowReply?: number; slowSecondReply?: number; failFirst?: boolean; signedOutFirst?: boolean; noTime?: boolean }) {
+async function syncWith(options: { clock?: number; slow?: number; newer?: object[]; during?: () => void; slowReply?: number; slowSecondReply?: number; failFirst?: boolean; signedOutFirst?: boolean; noTime?: boolean; loseReply?: boolean }) {
   const kept = { now: Date.now, fetch: globalThis.fetch };
   const values = new Map<string, string>();
   const real = 1_800_000_000_000;
   let elapsed = 0;
   let answered = 0;
-  let sent: { at: number }[] = [];
+  let stored = { at: 0, checked: false };
+  let sent: { at: number; checked: boolean }[] = [];
   Object.assign(globalThis, {
     window: new EventTarget(),
     localStorage: {
@@ -31,7 +32,7 @@ async function syncWith(options: { clock?: number; slow?: number; newer?: object
       get length() { return values.size; },
     },
     fetch: async (_url: string, init?: { body?: string }) => {
-      elapsed += options.slow ?? 100;
+      elapsed += (options.loseReply && init?.body ? undefined : options.slow) ?? 100;
       const now = real + elapsed;
       elapsed += options.slowReply ?? 100;
       if (options.signedOutFirst && !init?.body) return new Response(null, { status: 401 });
@@ -41,6 +42,14 @@ async function syncWith(options: { clock?: number; slow?: number; newer?: object
       }
       sent = JSON.parse(init.body).changes;
       options.during?.();
+      // Like the real server: never later than now, and the newest change wins.
+      const at = Math.min(sent[0].at, now);
+      if (at >= stored.at) stored = { at, checked: sent[0].checked };
+      if (options.loseReply) {
+        // The save went through. Another phone then unchecks the item.
+        stored = { at: now + 1, checked: false };
+        throw new TypeError("Failed to fetch");
+      }
       if (options.failFirst) return new Response(null, { status: options.signedOutFirst ? 401 : 503 });
       return Response.json({ ok: true, newer: options.newer ?? [], skipped: [] });
     },
@@ -56,12 +65,12 @@ async function syncWith(options: { clock?: number; slow?: number; newer?: object
       const queue = old.queue.map(({ key, checked, revision }) => ({ key, checked, revision }));
       localStorage.setItem("hestia:offline-shopping:one", JSON.stringify({ ...old, queue }));
     }
-    if (options.failFirst) await assert.rejects(syncOfflineShopping());
+    if (options.failFirst || options.loseReply) await assert.rejects(syncOfflineShopping());
     else await syncOfflineShopping();
     const off = sent[0].at - real;
     const latestPossible = answered;
-    if (options.failFirst) {
-      Object.assign(options, { failFirst: false, signedOutFirst: false, slowReply: 100 });
+    if (options.failFirst || options.loseReply) {
+      Object.assign(options, { failFirst: false, loseReply: false, signedOutFirst: false, slowReply: 100 });
       await syncOfflineShopping();
     }
     if (options.slowSecondReply) {
@@ -70,7 +79,7 @@ async function syncWith(options: { clock?: number; slow?: number; newer?: object
       checkOfflineItem("milk", false);
       await syncOfflineShopping();
     }
-    return { off, latestPossible, last: sent[0].at - real, saved: readOfflineShopping()! };
+    return { off, latestPossible, stored, last: sent[0].at - real, saved: readOfflineShopping()! };
   } finally {
     Date.now = kept.now;
     globalThis.fetch = kept.fetch;
@@ -112,6 +121,15 @@ test("a time is never later than the server's answer, so the server cannot move 
     assert.ok(off <= latestPossible, `${off} is after ${latestPossible}`);
     assert.equal(last, off);
   }
+});
+
+test("a retry after a lost reply does not overwrite another phone's newer checkoff", async () => {
+  for (const noTime of [true, false])
+    for (const clock of [0, -30_000, 30_000])
+      for (const slow of [100, 70_000]) {
+        const { stored } = await syncWith({ noTime, clock, slow, loseReply: true });
+        assert.equal(stored.checked, false, JSON.stringify({ noTime, clock, slow }));
+      }
 });
 
 test("a clock that could not be checked while signed out is checked again", async () => {
