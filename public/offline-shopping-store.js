@@ -9,8 +9,8 @@ function advanceIdentityEpoch() {
   localStorage.setItem(EPOCH_KEY, String(Number(localStorage.getItem(EPOCH_KEY) ?? 0) + 1));
 }
 /** @typedef {{key:string,name:string,qty:number,unit:string,aisle:string,checked:boolean,revision?:number}} OfflineItem */
-/** @typedef {{key:string,checked:boolean,revision:number,at?:number}} Change */
-/** @typedef {{ownerId:string,from?:string,skipped?:string[],savedAt:string,revision:number,items:OfflineItem[],queue:Change[],lastSent?:{revision:number,at:number}}} Snapshot */
+/** @typedef {{key:string,checked:boolean,revision:number,at?:number,timed?:boolean}} Change */
+/** @typedef {{ownerId:string,from?:string,skipped?:string[],savedAt:string,revision:number,items:OfflineItem[],queue:Change[],lastSentAt?:number}} Snapshot */
 
 export function removeSavedList() {
   const owner = localStorage.getItem(OWNER_KEY);
@@ -81,7 +81,7 @@ export function saveOfflineShopping(ownerId, items, expectedEpoch, from) {
     from,
     savedAt: new Date().toISOString(),
     revision: previous?.revision ?? 0,
-    lastSent: previous?.lastSent,
+    lastSentAt: previous?.lastSentAt,
     items,
     queue: [],
   });
@@ -131,16 +131,17 @@ export function clockError(asked, serverNow, heard) {
   return Math.round(serverNow - (asked + heard) / 2);
 }
 /**
- * Puts changes on the server's clock. Each sync measures the clock afresh, so a
- * change made after everything sent before never gets an earlier time than those.
- * @param {Change[]} sent @param {number} behind @param {number} now @param {{revision:number,at:number}} [lastSent] @returns {Change[]}
+ * Puts changes on the server's clock, once: a change keeps its time when it is
+ * sent again. Each sync measures the clock afresh, so a new change also never
+ * gets an earlier time than those sent before it.
+ * @param {Change[]} changes @param {number} behind @param {number} now @param {number} [lastSentAt] @returns {Change[]}
  */
-export function timeChanges(sent, behind, now, lastSent) {
-  return sent.map((change) => {
-    if (change.at === undefined) return change;
-    const floor = lastSent && change.revision > lastSent.revision ? lastSent.at : 0;
-    return { ...change, at: Math.max(floor, Math.min(change.at + behind, now + behind)) };
-  });
+export function timeChanges(changes, behind, now, lastSentAt = 0) {
+  return changes.map((change) =>
+    change.at === undefined || change.timed
+      ? change
+      : { ...change, at: Math.max(lastSentAt, Math.min(change.at, now) + behind), timed: true },
+  );
 }
 /** @param {string} key @param {boolean} checked */
 export function checkOfflineItem(key, checked) {
@@ -158,24 +159,24 @@ export async function syncOfflineShopping() {
   syncing = true;
   try {
     let behind = 0;
-    if (sent.length) {
+    let clockKnown = true;
+    if (sent.some((change) => !change.timed)) {
       const asked = Date.now();
       const time = await fetch("/api/shop/offline", { cache: "no-store" });
       const heard = Date.now();
-      // Signed out or a changed account: the save below reports it.
       if (time.ok) behind = clockError(asked, (await time.json()).now, heard);
       else if (time.status >= 500) throw new Error("Could not sync. Your changes remain saved on this device.");
+      // Signed out or a changed account: the save below reports it.
+      else clockKnown = false;
     }
     const latest = readOfflineShopping();
-    const changes = timeChanges(sent, behind, Date.now(), latest?.lastSent);
+    const timed = timeChanges(sent, behind, Date.now(), latest?.lastSentAt);
     // Kept before saving, because a save can succeed even if its reply is lost.
-    if (latest && changes.length)
+    if (latest && timed.length && clockKnown)
       write({
         ...latest,
-        lastSent: {
-          revision: Math.max(latest.lastSent?.revision ?? 0, ...changes.map((change) => change.revision)),
-          at: Math.max(latest.lastSent?.at ?? 0, ...changes.map((change) => change.at ?? 0)),
-        },
+        queue: latest.queue.map((change) => timed.find((done) => done.revision === change.revision) ?? change),
+        lastSentAt: Math.max(latest.lastSentAt ?? 0, ...timed.map((change) => change.at ?? 0)),
       });
     const response = await fetch("/api/shop/offline", {
       method: "POST",
@@ -183,7 +184,7 @@ export async function syncOfflineShopping() {
       body: JSON.stringify({
         ownerId: snapshot.ownerId,
         from: snapshot.from,
-        changes,
+        changes: timed,
       }),
       cache: "no-store",
     });
