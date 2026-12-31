@@ -19,6 +19,8 @@ let table = new Map<string, { checked: boolean; at: number }>();
 // One second passes per checkoff, so "made last" is never a tie.
 let clock = 0;
 const realNow = Date.now;
+// The tablet's clock is 30 seconds slow, and every save takes 70 seconds to arrive.
+const CLOCK_ERROR = { phone: 0, tablet: -30_000, server: 0, "slow save": 70_000 };
 const db = {
   auth: { getUser: async () => ({ data: { user: { id: OWNER } } }) },
   rpc: async (_name: string, { p_changes }: { p_changes: Row[] }) => {
@@ -36,7 +38,7 @@ mock.module("@/lib/grocery/load-trip", () => ({
   refreshTrip: async () => ({ list: { sections: [{ items: ITEMS.map((key) => ({ key })) }] } }),
 }));
 
-const { POST } = await import("../../app/api/shop/offline/route");
+const { GET, POST } = await import("../../app/api/shop/offline/route");
 type Store = typeof import("../../public/offline-shopping-store.js");
 
 class MemoryStorage {
@@ -56,10 +58,10 @@ const stores: Record<Phone, Store> = {
 const storage: Record<Phone, MemoryStorage> = { phone: new MemoryStorage(), tablet: new MemoryStorage() };
 // Both phones share this process, so "localStorage" follows whichever phone's
 // code is running, including after it waits for the network.
-const current = new AsyncLocalStorage<Phone>();
+const current = new AsyncLocalStorage<keyof typeof CLOCK_ERROR>();
 Object.defineProperty(globalThis, "localStorage", {
   configurable: true,
-  get: () => storage[current.getStore() ?? "phone"],
+  get: () => storage[current.getStore() as Phone],
 });
 function on<T>(who: Phone, run: (store: Store) => T): T {
   return current.run(who, () => run(stores[who]));
@@ -72,11 +74,15 @@ const shopping = host<object, Act, null, Snap>({
   open() {
     table = new Map(ITEMS.map((key) => [key, { checked: false, at: 0 }]));
     clock = realNow();
-    Date.now = () => clock;
+    Date.now = () => clock + CLOCK_ERROR[current.getStore() ?? "server"];
     Object.assign(globalThis, {
       window: new EventTarget(),
-      fetch: (path: string, init: RequestInit) =>
-        POST(new Request(ORIGIN + path, { ...init, headers: { ...init.headers, origin: ORIGIN } }) as never),
+      fetch: (path: string, init: RequestInit) => {
+        const request = new Request(ORIGIN + path, { ...init, headers: { ...init.headers, origin: ORIGIN } }) as never;
+        return init.method === "POST"
+          ? current.run("slow save", () => POST(request))
+          : current.run("server", () => GET(request));
+      },
     });
     Object.defineProperty(globalThis.navigator, "onLine", { configurable: true, value: true });
     for (const who of ["phone", "tablet"] as const) {

@@ -5,12 +5,10 @@ import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { refreshTrip } from "@/lib/grocery/load-trip";
 import { reconcileChecks } from "@/lib/grocery/trip";
-import { checkoffTime } from "@/lib/grocery/checkoff-time";
 import { isCalendarDate } from "@/lib/dates";
 const Body = z.object({
   from: z.string().refine(isCalendarDate).optional(),
   ownerId: z.string().uuid(),
-  sentAt: z.number().int().nonnegative().max(8.64e15).optional(),
   changes: z
     .array(
       z.object({
@@ -22,6 +20,11 @@ const Body = z.object({
     )
     .max(300),
 });
+/** The server's time, so a phone can tell whether its own clock is wrong. */
+export async function GET(request: NextRequest) {
+  void request.headers; // Reads the request, so the answer is never cached at build time.
+  return NextResponse.json({ now: Date.now() }, { headers: { "Cache-Control": "private, no-store" } });
+}
 export async function POST(request: NextRequest) {
   if (request.headers.get("origin") !== appOrigin(request))
     return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
@@ -53,7 +56,8 @@ export async function POST(request: NextRequest) {
       p_changes: changes.map((change) => ({
         key: change.key,
         checked: change.checked,
-        made_at: checkoffTime(change.at, parsed.data.sentAt, now),
+        // Saves from before phones recorded a time count as made now.
+        made_at: new Date(Math.min(change.at ?? now, now)).toISOString(),
       })),
     });
     if (error) return NextResponse.json({ error: "Checkoffs were not saved. Retry." }, { status: 503 });

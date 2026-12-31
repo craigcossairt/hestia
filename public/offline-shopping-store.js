@@ -8,7 +8,7 @@ export function getOfflineIdentity() {
 function advanceIdentityEpoch() {
   localStorage.setItem(EPOCH_KEY, String(Number(localStorage.getItem(EPOCH_KEY) ?? 0) + 1));
 }
-/** @typedef {{key:string,name:string,qty:number,unit:string,aisle:string,checked:boolean}} OfflineItem */
+/** @typedef {{key:string,name:string,qty:number,unit:string,aisle:string,checked:boolean,revision?:number}} OfflineItem */
 /** @typedef {{key:string,checked:boolean,revision:number,at?:number}} Change */
 /** @typedef {{ownerId:string,from?:string,skipped?:string[],savedAt:string,revision:number,items:OfflineItem[],queue:Change[]}} Snapshot */
 
@@ -93,7 +93,7 @@ export function applyOfflineCheckoff(snapshot, key, checked, at = Date.now()) {
   return {
     ...snapshot,
     revision,
-    items: snapshot.items.map((item) => (item.key === key ? { ...item, checked } : item)),
+    items: snapshot.items.map((item) => (item.key === key ? { ...item, checked, revision } : item)),
     queue: [...snapshot.queue.filter((change) => change.key !== key), { key, checked, revision, at }],
   };
 }
@@ -106,14 +106,28 @@ export function acknowledgeOfflineChanges(current, sent) {
     ),
   };
 }
-/** Another phone changed these later than this one did. @param {Snapshot} current @param {{key:string,checked:boolean}[]} newer @returns {Snapshot} */
-export function applyNewerCheckoffs(current, newer) {
-  const pending = new Set(current.queue.map((change) => change.key));
-  const checks = new Map(newer.filter((row) => !pending.has(row.key)).map((row) => [row.key, row.checked]));
+/** Shows checkoffs another phone made later, unless this item changed again here since it was sent. @param {Snapshot} current @param {Change[]} sent @param {{key:string,checked:boolean}[]} newer @returns {Snapshot} */
+export function applyNewerCheckoffs(current, sent, newer) {
+  const checks = new Map(newer.map((row) => [row.key, row.checked]));
+  const revisions = new Map(sent.map((change) => [change.key, change.revision]));
   return {
     ...current,
-    items: current.items.map((item) => ({ ...item, checked: checks.get(item.key) ?? item.checked })),
+    items: current.items.map((item) =>
+      checks.has(item.key) && (item.revision ?? 0) <= (revisions.get(item.key) ?? -1)
+        ? { ...item, checked: checks.get(item.key) ?? item.checked }
+        : item,
+    ),
   };
+}
+/**
+ * How far this device's clock is behind the server's. A right clock always reads
+ * the server's time as between asking and hearing back, however slow the
+ * connection is, so only a time outside that window needs a correction.
+ * @param {number} asked @param {number} serverNow @param {number} heard
+ */
+export function clockError(asked, serverNow, heard) {
+  if (serverNow >= asked && serverNow <= heard) return 0;
+  return Math.round(serverNow - (asked + heard) / 2);
 }
 /** @param {string} key @param {boolean} checked */
 export function checkOfflineItem(key, checked) {
@@ -127,16 +141,27 @@ export async function syncOfflineShopping() {
   const snapshot = readOfflineShopping();
   if (!snapshot) return;
   const identity = getOfflineIdentity();
+  const sent = snapshot.queue.slice(0, 300);
   syncing = true;
   try {
+    let behind = 0;
+    if (sent.length) {
+      const asked = Date.now();
+      const time = await fetch("/api/shop/offline", { cache: "no-store" });
+      const heard = Date.now();
+      // Signed out or a changed account: the save below reports it.
+      if (time.ok) behind = clockError(asked, (await time.json()).now, heard);
+      else if (time.status >= 500) throw new Error("Could not sync. Your changes remain saved on this device.");
+    }
     const response = await fetch("/api/shop/offline", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         ownerId: snapshot.ownerId,
         from: snapshot.from,
-        sentAt: Date.now(),
-        changes: snapshot.queue.slice(0, 300),
+        changes: sent.map((change) =>
+          change.at === undefined ? change : { ...change, at: Math.max(0, change.at + behind) },
+        ),
       }),
       cache: "no-store",
     });
@@ -158,8 +183,8 @@ export async function syncOfflineShopping() {
       current.savedAt === snapshot.savedAt
     ) {
       const skipped = [...new Set([...(current.skipped ?? []), ...(result.skipped ?? [])])];
-      const acknowledged = acknowledgeOfflineChanges(current, snapshot.queue.slice(0, 300));
-      write({ ...applyNewerCheckoffs(acknowledged, result.newer ?? []), skipped });
+      const acknowledged = acknowledgeOfflineChanges(current, sent);
+      write({ ...applyNewerCheckoffs(acknowledged, sent, result.newer ?? []), skipped });
     }
   } finally {
     syncing = false;
