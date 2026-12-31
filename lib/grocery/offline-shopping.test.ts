@@ -14,7 +14,7 @@ test("an older sync completion never clears a newer checkoff", () => {
 });
 
 // Runs the real sync against a stand-in server and returns the times it was sent.
-async function syncWith(options: { clock?: number; slow?: number; newer?: object[]; during?: () => void; slowReply?: number; slowSecondReply?: number; failFirst?: boolean; signedOutFirst?: boolean }) {
+async function syncWith(options: { clock?: number; slow?: number; newer?: object[]; during?: () => void; slowReply?: number; slowSecondReply?: number; failFirst?: boolean; signedOutFirst?: boolean; noTime?: boolean }) {
   const kept = { now: Date.now, fetch: globalThis.fetch };
   const values = new Map<string, string>();
   const real = 1_800_000_000_000;
@@ -47,6 +47,11 @@ async function syncWith(options: { clock?: number; slow?: number; newer?: object
     const milk = { key: "milk", name: "Milk", qty: 1, unit: "carton", aisle: "dairy", checked: false };
     saveOfflineShopping("one", [milk], getOfflineIdentity().epoch, "2026-12-28");
     checkOfflineItem("milk", true);
+    if (options.noTime) {
+      const old = readOfflineShopping()!;
+      const queue = old.queue.map(({ key, checked, revision }) => ({ key, checked, revision }));
+      localStorage.setItem("hestia:offline-shopping:one", JSON.stringify({ ...old, queue }));
+    }
     if (options.failFirst) await assert.rejects(syncOfflineShopping());
     else await syncOfflineShopping();
     const off = sent[0].at - real;
@@ -87,6 +92,13 @@ test("a change keeps its time when a failed save is sent again", async () => {
   const { off, last } = await syncWith({ clock: -30_000, slowReply: 70_000, failFirst: true });
   assert.equal(off, -30_000);
   assert.equal(last, off);
+});
+
+test("a change saved before times were recorded gets one time and keeps it", async () => {
+  const { off, last, saved } = await syncWith({ noTime: true, failFirst: true });
+  assert.ok(off >= 0 && off <= 1000);
+  assert.equal(last, off);
+  assert.equal(saved.lastSentAt! - 1_800_000_000_000, off);
 });
 
 test("a clock that could not be checked while signed out is checked again", async () => {

@@ -133,14 +133,15 @@ export function clockError(asked, serverNow, heard) {
 /**
  * Puts changes on the server's clock, once: a change keeps its time when it is
  * sent again. Each sync measures the clock afresh, so a new change also never
- * gets an earlier time than those sent before it.
+ * gets an earlier time than those sent before it. Changes saved before phones
+ * recorded a time count as made at their first sync.
  * @param {Change[]} changes @param {number} behind @param {number} now @param {number} [lastSentAt] @returns {Change[]}
  */
 export function timeChanges(changes, behind, now, lastSentAt = 0) {
   return changes.map((change) =>
-    change.at === undefined || change.timed
+    change.timed
       ? change
-      : { ...change, at: Math.max(lastSentAt, Math.min(change.at, now) + behind), timed: true },
+      : { ...change, at: Math.max(lastSentAt, Math.min(change.at ?? now, now) + behind), timed: true },
   );
 }
 /** @param {string} key @param {boolean} checked */
