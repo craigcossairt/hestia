@@ -19,6 +19,7 @@ async function syncWith(options: { clock?: number; slow?: number; newer?: object
   const values = new Map<string, string>();
   const real = 1_800_000_000_000;
   let elapsed = 0;
+  let answered = 0;
   let sent: { at: number }[] = [];
   Object.assign(globalThis, {
     window: new EventTarget(),
@@ -34,7 +35,10 @@ async function syncWith(options: { clock?: number; slow?: number; newer?: object
       const now = real + elapsed;
       elapsed += options.slowReply ?? 100;
       if (options.signedOutFirst && !init?.body) return new Response(null, { status: 401 });
-      if (!init?.body) return Response.json({ now });
+      if (!init?.body) {
+        answered = now - real;
+        return Response.json({ now });
+      }
       sent = JSON.parse(init.body).changes;
       options.during?.();
       if (options.failFirst) return new Response(null, { status: options.signedOutFirst ? 401 : 503 });
@@ -55,6 +59,7 @@ async function syncWith(options: { clock?: number; slow?: number; newer?: object
     if (options.failFirst) await assert.rejects(syncOfflineShopping());
     else await syncOfflineShopping();
     const off = sent[0].at - real;
+    const latestPossible = answered;
     if (options.failFirst) {
       Object.assign(options, { failFirst: false, signedOutFirst: false, slowReply: 100 });
       await syncOfflineShopping();
@@ -65,7 +70,7 @@ async function syncWith(options: { clock?: number; slow?: number; newer?: object
       checkOfflineItem("milk", false);
       await syncOfflineShopping();
     }
-    return { off, last: sent[0].at - real, saved: readOfflineShopping()! };
+    return { off, latestPossible, last: sent[0].at - real, saved: readOfflineShopping()! };
   } finally {
     Date.now = kept.now;
     globalThis.fetch = kept.fetch;
@@ -99,6 +104,14 @@ test("a change saved before times were recorded gets one time and keeps it", asy
   assert.ok(off >= 0 && off <= 1000);
   assert.equal(last, off);
   assert.equal(saved.lastSentAt! - 1_800_000_000_000, off);
+});
+
+test("a time is never later than the server's answer, so the server cannot move it on a retry", async () => {
+  for (const noTime of [true, false]) {
+    const { off, last, latestPossible } = await syncWith({ noTime, clock: -30_000, slow: 70_000, failFirst: true });
+    assert.ok(off <= latestPossible, `${off} is after ${latestPossible}`);
+    assert.equal(last, off);
+  }
 });
 
 test("a clock that could not be checked while signed out is checked again", async () => {

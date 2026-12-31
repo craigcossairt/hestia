@@ -133,15 +133,17 @@ export function clockError(asked, serverNow, heard) {
 /**
  * Puts changes on the server's clock, once: a change keeps its time when it is
  * sent again. Each sync measures the clock afresh, so a new change also never
- * gets an earlier time than those sent before it. Changes saved before phones
- * recorded a time count as made at their first sync.
- * @param {Change[]} changes @param {number} behind @param {number} now @param {number} [lastSentAt] @returns {Change[]}
+ * gets an earlier time than those sent before it.
+ *
+ * All of them were made before the server was asked for its time, so none can be
+ * later than its answer. Changes saved before phones recorded a time get it.
+ * @param {Change[]} changes @param {number} behind @param {number} serverNow @param {number} [lastSentAt] @returns {Change[]}
  */
-export function timeChanges(changes, behind, now, lastSentAt = 0) {
+export function timeChanges(changes, behind, serverNow, lastSentAt = 0) {
   return changes.map((change) =>
     change.timed
       ? change
-      : { ...change, at: Math.max(lastSentAt, Math.min(change.at ?? now, now) + behind), timed: true },
+      : { ...change, at: Math.max(lastSentAt, Math.min((change.at ?? Infinity) + behind, serverNow)), timed: true },
   );
 }
 /** @param {string} key @param {boolean} checked */
@@ -160,18 +162,21 @@ export async function syncOfflineShopping() {
   syncing = true;
   try {
     let behind = 0;
+    let serverNow = 0;
     let clockKnown = true;
     if (sent.some((change) => !change.timed)) {
       const asked = Date.now();
       const time = await fetch("/api/shop/offline", { cache: "no-store" });
       const heard = Date.now();
-      if (time.ok) behind = clockError(asked, (await time.json()).now, heard);
-      else if (time.status >= 500) throw new Error("Could not sync. Your changes remain saved on this device.");
+      if (time.ok) {
+        serverNow = (await time.json()).now;
+        behind = clockError(asked, serverNow, heard);
+      } else if (time.status >= 500) throw new Error("Could not sync. Your changes remain saved on this device.");
       // Signed out or a changed account: the save below reports it.
       else clockKnown = false;
     }
     const latest = readOfflineShopping();
-    const timed = timeChanges(sent, behind, Date.now(), latest?.lastSentAt);
+    const timed = clockKnown ? timeChanges(sent, behind, serverNow, latest?.lastSentAt) : sent;
     // Kept before saving, because a save can succeed even if its reply is lost.
     if (latest && timed.length && clockKnown)
       write({
