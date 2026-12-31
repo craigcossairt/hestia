@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyOfflineCheckoff, acknowledgeOfflineChanges, checkOfflineItem, setOfflineIdentity, getOfflineIdentity, saveOfflineShopping, purgeOfflineHouseholdData, readOfflineShopping, syncOfflineShopping } from "../../public/offline-shopping-store.js";
+import { applyOfflineCheckoff, acknowledgeOfflineChanges, checkOfflineItem, setOfflineIdentity, getOfflineIdentity, saveOfflineShopping, purgeOfflineHouseholdData, readOfflineShopping, syncOfflineShopping, timeChanges } from "../../public/offline-shopping-store.js";
 test("an older sync completion never clears a newer checkoff", () => {
   const initial = { ownerId: "one", savedAt: "2026-11-06", revision: 0,
     items: [{ key: "milk", name: "Milk", qty: 1, unit: "carton", aisle: "dairy", checked: false }], queue: [] };
@@ -14,7 +14,7 @@ test("an older sync completion never clears a newer checkoff", () => {
 });
 
 // Runs the real sync against a stand-in server and returns the times it was sent.
-async function syncWith(options: { clock?: number; slow?: number; newer?: object[]; during?: () => void }) {
+async function syncWith(options: { clock?: number; slow?: number; newer?: object[]; during?: () => void; slowReply?: number; slowSecondReply?: number }) {
   const kept = { now: Date.now, fetch: globalThis.fetch };
   const values = new Map<string, string>();
   const real = 1_800_000_000_000;
@@ -32,7 +32,7 @@ async function syncWith(options: { clock?: number; slow?: number; newer?: object
     fetch: async (_url: string, init?: { body?: string }) => {
       elapsed += options.slow ?? 100;
       const now = real + elapsed;
-      elapsed += 100;
+      elapsed += options.slowReply ?? 100;
       if (!init?.body) return Response.json({ now });
       sent = JSON.parse(init.body).changes;
       options.during?.();
@@ -46,7 +46,14 @@ async function syncWith(options: { clock?: number; slow?: number; newer?: object
     saveOfflineShopping("one", [milk], getOfflineIdentity().epoch, "2026-12-28");
     checkOfflineItem("milk", true);
     await syncOfflineShopping();
-    return { off: sent[0].at - real, saved: readOfflineShopping()! };
+    const off = sent[0].at - real;
+    if (options.slowSecondReply) {
+      elapsed += 1000;
+      options.slowReply = options.slowSecondReply;
+      checkOfflineItem("milk", false);
+      await syncOfflineShopping();
+    }
+    return { off, last: sent[0].at - real, saved: readOfflineShopping()! };
   } finally {
     Date.now = kept.now;
     globalThis.fetch = kept.fetch;
@@ -56,11 +63,25 @@ async function syncWith(options: { clock?: number; slow?: number; newer?: object
 test("a right clock keeps its checkoff times, however slow the connection", async () => {
   assert.equal((await syncWith({})).off, 0);
   assert.equal((await syncWith({ slow: 70_000 })).off, 0);
+  assert.equal((await syncWith({ slowReply: 70_000 })).off, 0);
 });
 
 test("a wrong clock is corrected, even by less than a minute", async () => {
   for (const clock of [-30_000, 30_000, 7_200_000, -172_800_000])
     assert.ok(Math.abs((await syncWith({ clock })).off) <= 100);
+});
+
+test("a phone's later change is never sent with an earlier time", async () => {
+  const { off, last } = await syncWith({ clock: -30_000, slowSecondReply: 70_000 });
+  assert.ok(last >= off, `${last} is before ${off}`);
+});
+
+test("sending an old change again does not move it to a later time", () => {
+  const change = (revision: number, at: number) => ({ key: `item ${revision}`, checked: true, revision, at });
+  const times = timeChanges([change(1, 100), change(2, 900), change(3, 500)], 0, 1000, { revision: 2, at: 900 });
+  assert.deepEqual(times.map((row) => row.at), [100, 900, 900]);
+  // A clock that was set to next year when the item was checked off.
+  assert.equal(timeChanges([change(1, 9_000_000)], 0, 1000)[0].at, 1000);
 });
 
 test("a phone that syncs an older checkoff shows the newer one", async () => {
