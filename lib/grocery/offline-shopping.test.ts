@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyOfflineCheckoff, acknowledgeOfflineChanges, setOfflineIdentity, getOfflineIdentity, saveOfflineShopping, purgeOfflineHouseholdData, readOfflineShopping } from "../../public/offline-shopping-store.js";
+import { applyNewerCheckoffs, applyOfflineCheckoff, acknowledgeOfflineChanges, setOfflineIdentity, getOfflineIdentity, saveOfflineShopping, purgeOfflineHouseholdData, readOfflineShopping } from "../../public/offline-shopping-store.js";
 test("an older sync completion never clears a newer checkoff", () => {
   const initial = { ownerId: "one", savedAt: "2026-11-06", revision: 0,
     items: [{ key: "milk", name: "Milk", qty: 1, unit: "carton", aisle: "dairy", checked: false }], queue: [] };
@@ -11,6 +11,16 @@ test("an older sync completion never clears a newer checkoff", () => {
   assert.equal(acknowledged.queue.length, 1);
   assert.equal(acknowledged.queue[0].revision, 2);
   assert.equal(acknowledgeOfflineChanges(acknowledged, unchecked.queue).queue.length, 0);
+});
+
+test("another phone's newer checkoff shows, unless this one changed the item again", () => {
+  const saved = { ownerId: "one", savedAt: "2026-11-06", revision: 0, queue: [],
+    items: [{ key: "milk", name: "Milk", qty: 1, unit: "carton", aisle: "dairy", checked: false }] };
+  const newer = [{ key: "milk", checked: true }];
+  assert.equal(applyNewerCheckoffs(saved, newer).items[0].checked, true);
+  const again = applyOfflineCheckoff(saved, "milk", false, 123);
+  assert.equal(again.queue[0].at, 123);
+  assert.equal(applyNewerCheckoffs(again, newer).items[0].checked, false);
 });
 
 test("an in-flight save cannot restore a signed-out or replaced identity", () => {

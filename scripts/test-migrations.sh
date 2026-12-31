@@ -13,3 +13,4 @@ psql -X -v ON_ERROR_STOP=1 -f scripts/test-kitchen.sql
 psql -X -v ON_ERROR_STOP=1 -f scripts/test-shopping.sql
 psql -X -v ON_ERROR_STOP=1 -f scripts/test-portions.sql
 psql -X -v ON_ERROR_STOP=1 -f scripts/test-plan-identity.sql
+psql -X -v ON_ERROR_STOP=1 -f scripts/test-checkoffs.sql

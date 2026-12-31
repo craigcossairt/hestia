@@ -5,16 +5,19 @@ import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { refreshTrip } from "@/lib/grocery/load-trip";
 import { reconcileChecks } from "@/lib/grocery/trip";
+import { checkoffTime } from "@/lib/grocery/checkoff-time";
 import { isCalendarDate } from "@/lib/dates";
 const Body = z.object({
   from: z.string().refine(isCalendarDate).optional(),
   ownerId: z.string().uuid(),
+  sentAt: z.number().int().nonnegative().max(8.64e15).optional(),
   changes: z
     .array(
       z.object({
         key: z.string().min(1).max(500),
         checked: z.boolean(),
         revision: z.number().int().nonnegative(),
+        at: z.number().int().nonnegative().max(8.64e15).optional(),
       }),
     )
     .max(300),
@@ -29,6 +32,7 @@ export async function POST(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Sign in to sync" }, { status: 401 });
+  const now = Date.now();
   if (parsed.data.ownerId !== user.id)
     return NextResponse.json({ error: "Account changed" }, { status: 409 });
   const sent = [...new Map(parsed.data.changes.map((change) => [change.key, change])).values()];
@@ -42,21 +46,25 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Couldn’t check demand. Retry." }, { status: 503 });
     }
   }
+  let newer: { key: string; checked: boolean }[] = [];
   if (changes.length) {
-    const { error } = await supabase.from("grocery_overrides").upsert(
-      changes.map((change) => ({
-        user_id: user.id,
-        item_key: change.key,
+    // Keeps whichever checkoff was made last, even if this phone synced late.
+    const { data, error } = await supabase.rpc("sync_checkoffs", {
+      p_changes: changes.map((change) => ({
+        key: change.key,
         checked: change.checked,
-        updated_at: new Date().toISOString(),
+        made_at: checkoffTime(change.at, parsed.data.sentAt, now),
       })),
-      { onConflict: "user_id,item_key" },
-    );
+    });
     if (error) return NextResponse.json({ error: "Checkoffs were not saved. Retry." }, { status: 503 });
+    const mine = new Map(changes.map((change) => [change.key, change.checked]));
+    newer = ((data ?? []) as { item_key: string; checked: boolean }[])
+      .filter((row) => row.checked !== mine.get(row.item_key))
+      .map((row) => ({ key: row.item_key, checked: row.checked }));
     revalidatePath("/shop");
   }
   return NextResponse.json(
-    { ok: true, skipped: sent.filter((row) => !changes.includes(row)).map((row) => row.key) },
+    { ok: true, newer, skipped: sent.filter((row) => !changes.includes(row)).map((row) => row.key) },
     { headers: { "Cache-Control": "private, no-store" } },
   );
 }

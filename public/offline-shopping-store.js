@@ -9,7 +9,7 @@ function advanceIdentityEpoch() {
   localStorage.setItem(EPOCH_KEY, String(Number(localStorage.getItem(EPOCH_KEY) ?? 0) + 1));
 }
 /** @typedef {{key:string,name:string,qty:number,unit:string,aisle:string,checked:boolean}} OfflineItem */
-/** @typedef {{key:string,checked:boolean,revision:number}} Change */
+/** @typedef {{key:string,checked:boolean,revision:number,at?:number}} Change */
 /** @typedef {{ownerId:string,from?:string,skipped?:string[],savedAt:string,revision:number,items:OfflineItem[],queue:Change[]}} Snapshot */
 
 export function removeSavedList() {
@@ -85,8 +85,8 @@ export function saveOfflineShopping(ownerId, items, expectedEpoch, from) {
     queue: [],
   });
 }
-/** @param {Snapshot} snapshot @param {string} key @param {boolean} checked @returns {Snapshot} */
-export function applyOfflineCheckoff(snapshot, key, checked) {
+/** @param {Snapshot} snapshot @param {string} key @param {boolean} checked @param {number} [at] @returns {Snapshot} */
+export function applyOfflineCheckoff(snapshot, key, checked, at = Date.now()) {
   if (!snapshot.items.some((item) => item.key === key))
     throw new Error("Item is no longer on the saved list.");
   const revision = snapshot.revision + 1;
@@ -94,7 +94,7 @@ export function applyOfflineCheckoff(snapshot, key, checked) {
     ...snapshot,
     revision,
     items: snapshot.items.map((item) => (item.key === key ? { ...item, checked } : item)),
-    queue: [...snapshot.queue.filter((change) => change.key !== key), { key, checked, revision }],
+    queue: [...snapshot.queue.filter((change) => change.key !== key), { key, checked, revision, at }],
   };
 }
 /** @param {Snapshot} current @param {Change[]} sent @returns {Snapshot} */
@@ -104,6 +104,15 @@ export function acknowledgeOfflineChanges(current, sent) {
     queue: current.queue.filter(
       (change) => !sent.some((done) => done.key === change.key && done.revision === change.revision),
     ),
+  };
+}
+/** Another phone changed these later than this one did. @param {Snapshot} current @param {{key:string,checked:boolean}[]} newer @returns {Snapshot} */
+export function applyNewerCheckoffs(current, newer) {
+  const pending = new Set(current.queue.map((change) => change.key));
+  const checks = new Map(newer.filter((row) => !pending.has(row.key)).map((row) => [row.key, row.checked]));
+  return {
+    ...current,
+    items: current.items.map((item) => ({ ...item, checked: checks.get(item.key) ?? item.checked })),
   };
 }
 /** @param {string} key @param {boolean} checked */
@@ -126,6 +135,7 @@ export async function syncOfflineShopping() {
       body: JSON.stringify({
         ownerId: snapshot.ownerId,
         from: snapshot.from,
+        sentAt: Date.now(),
         changes: snapshot.queue.slice(0, 300),
       }),
       cache: "no-store",
@@ -148,7 +158,8 @@ export async function syncOfflineShopping() {
       current.savedAt === snapshot.savedAt
     ) {
       const skipped = [...new Set([...(current.skipped ?? []), ...(result.skipped ?? [])])];
-      write({ ...acknowledgeOfflineChanges(current, snapshot.queue.slice(0, 300)), skipped });
+      const acknowledged = acknowledgeOfflineChanges(current, snapshot.queue.slice(0, 300));
+      write({ ...applyNewerCheckoffs(acknowledged, result.newer ?? []), skipped });
     }
   } finally {
     syncing = false;

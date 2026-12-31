@@ -2,26 +2,32 @@
 // account, going offline, checking items off, and reconnecting.
 //
 // Real code: public/offline-shopping-store.js and app/api/shop/offline/route.ts.
-// Stand-ins: sign-in, the shopping list, and the database table (one upsert).
+// Stand-ins: sign-in, the shopping list, the clock, and the database function
+// (supabase/migrations/20261231000100_checkoff_order.sql, tested in
+// scripts/test-checkoffs.sql).
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mock } from "bun:test";
-import { assert, choice, host, knownBug, test, type Choice } from "@anomaly/tear/mbt";
+import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 
 const OWNER = "11111111-1111-4111-8111-111111111111";
 const ORIGIN = "https://hestia.test";
 const ITEMS = ["milk", "eggs"];
 type Phone = "phone" | "tablet";
-type Row = { item_key: string; checked: boolean };
+type Row = { key: string; checked: boolean; made_at: string };
 
-let table = new Map<string, boolean>();
+let table = new Map<string, { checked: boolean; at: number }>();
+// One second passes per checkoff, so "made last" is never a tie.
+let clock = 0;
+const realNow = Date.now;
 const db = {
   auth: { getUser: async () => ({ data: { user: { id: OWNER } } }) },
-  from: () => ({
-    upsert: async (rows: Row[]) => {
-      for (const row of rows) table.set(row.item_key, row.checked);
-      return { error: null };
-    },
-  }),
+  rpc: async (_name: string, { p_changes }: { p_changes: Row[] }) => {
+    for (const row of p_changes) {
+      const at = Date.parse(row.made_at);
+      if (at >= table.get(row.key)!.at) table.set(row.key, { checked: row.checked, at });
+    }
+    return { error: null, data: p_changes.map(({ key }) => ({ item_key: key, checked: table.get(key)!.checked })) };
+  },
 };
 mock.module("next/cache", () => ({ revalidatePath: () => {} }));
 mock.module("@/lib/supabase/server", () => ({ createClient: async () => db }));
@@ -64,7 +70,9 @@ type Snap = { server: Record<string, boolean>; pending: Record<Phone, number> };
 
 const shopping = host<object, Act, null, Snap>({
   open() {
-    table = new Map(ITEMS.map((key) => [key, false]));
+    table = new Map(ITEMS.map((key) => [key, { checked: false, at: 0 }]));
+    clock = realNow();
+    Date.now = () => clock;
     Object.assign(globalThis, {
       window: new EventTarget(),
       fetch: (path: string, init: RequestInit) =>
@@ -82,12 +90,14 @@ const shopping = host<object, Act, null, Snap>({
     return {};
   },
   async act(_app, action) {
-    if (action.op === "check") on(action.who, (store) => store.checkOfflineItem(action.key, action.checked));
-    else await on(action.who, (store) => store.syncOfflineShopping());
+    if (action.op === "check") {
+      clock += 1000;
+      on(action.who, (store) => store.checkOfflineItem(action.key, action.checked));
+    } else await on(action.who, (store) => store.syncOfflineShopping());
     return null;
   },
   observe: () => ({
-    server: Object.fromEntries(table),
+    server: Object.fromEntries([...table].map(([key, row]) => [key, row.checked])),
     pending: {
       phone: on("phone", (store) => store.readOfflineShopping()!.queue.length),
       tablet: on("tablet", (store) => store.readOfflineShopping()!.queue.length),
@@ -95,7 +105,7 @@ const shopping = host<object, Act, null, Snap>({
   }),
 });
 
-type State = { latest: Record<string, { checked: boolean; by: Phone[] }> };
+type State = { latest: Record<string, boolean> };
 
 export default test<Act, State, { shopping: typeof shopping }>({
   id: "offline-shopping",
@@ -110,21 +120,13 @@ export default test<Act, State, { shopping: typeof shopping }>({
       ...ITEMS.flatMap((key) => [true, false].map((checked) => choice<Act>({ op: "check", who, key, checked }))),
     ]),
   act(w, action) {
-    if (action.op === "check") {
-      const by = w.state.latest[action.key]?.by ?? [];
-      w.state.latest[action.key] = { checked: action.checked, by: [...new Set([...by, action.who])] };
-    }
+    if (action.op === "check") w.state.latest[action.key] = action.checked;
     w.hosts.shopping.send(action);
   },
   check(w) {
     const { server, pending } = w.snapshots.shopping;
     if (pending.phone || pending.tablet) return;
-    for (const [key, { checked, by }] of Object.entries(w.state.latest)) {
-      if (server[key] === checked) continue;
-      // Known and not fixed yet: the server keeps whichever phone synced last,
-      // not whichever checkoff was made last. Delete this line with the fix.
-      if (by.length > 1) knownBug("late-sync-overwrites-newer-checkoff");
-      assert(false, "own-checkoff-survives", `${key} is ${server[key]}, but was last set to ${checked}`);
-    }
+    for (const [key, checked] of Object.entries(w.state.latest))
+      assert(server[key] === checked, "newest-checkoff-wins", `${key} is ${server[key]}, but was last set to ${checked}`);
   },
 });
