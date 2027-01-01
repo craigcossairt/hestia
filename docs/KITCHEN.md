@@ -73,6 +73,7 @@ Apply the following files from [supabase/migrations](../supabase/migrations) exa
 | `20261215000700_portions.sql` | Prepared food, frozen portions, reservations and historical quantities |
 | `20261215000800_dinner.sql` | Candidate selection for dinner suggestions |
 | `20261215000900_plan_identity.sql` | Meal identity, historical plan and log cards, portion checks when moving or replacing meals |
+| `20261231000100_checkoff_order.sql` | Offline checkoffs from two phones, where the newest one wins even if its phone syncs first |
 
 Build and run the matching code. Verify two accounts separately. Existing households start on System even if the old dark-mode boolean had a value. Charcoal becomes Dusk. Other selected accents are retained. Check the yield of older recipes before resizing their portions. Unconfirmed yields and handwritten sources deserve a side-by-side check. Batches without a recorded recipe version cannot recreate an earlier recipe that was already overwritten.
 

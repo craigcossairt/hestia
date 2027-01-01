@@ -8,9 +8,9 @@ export function getOfflineIdentity() {
 function advanceIdentityEpoch() {
   localStorage.setItem(EPOCH_KEY, String(Number(localStorage.getItem(EPOCH_KEY) ?? 0) + 1));
 }
-/** @typedef {{key:string,name:string,qty:number,unit:string,aisle:string,checked:boolean}} OfflineItem */
-/** @typedef {{key:string,checked:boolean,revision:number}} Change */
-/** @typedef {{ownerId:string,from?:string,skipped?:string[],savedAt:string,revision:number,items:OfflineItem[],queue:Change[]}} Snapshot */
+/** @typedef {{key:string,name:string,qty:number,unit:string,aisle:string,checked:boolean,revision?:number}} OfflineItem */
+/** @typedef {{key:string,checked:boolean,revision:number,at?:number,timed?:boolean}} Change */
+/** @typedef {{ownerId:string,from?:string,skipped?:string[],savedAt:string,revision:number,items:OfflineItem[],queue:Change[],lastSentAt?:number}} Snapshot */
 
 export function removeSavedList() {
   const owner = localStorage.getItem(OWNER_KEY);
@@ -81,20 +81,21 @@ export function saveOfflineShopping(ownerId, items, expectedEpoch, from) {
     from,
     savedAt: new Date().toISOString(),
     revision: previous?.revision ?? 0,
+    lastSentAt: previous?.lastSentAt,
     items,
     queue: [],
   });
 }
-/** @param {Snapshot} snapshot @param {string} key @param {boolean} checked @returns {Snapshot} */
-export function applyOfflineCheckoff(snapshot, key, checked) {
+/** @param {Snapshot} snapshot @param {string} key @param {boolean} checked @param {number} [at] @returns {Snapshot} */
+export function applyOfflineCheckoff(snapshot, key, checked, at = Date.now()) {
   if (!snapshot.items.some((item) => item.key === key))
     throw new Error("Item is no longer on the saved list.");
   const revision = snapshot.revision + 1;
   return {
     ...snapshot,
     revision,
-    items: snapshot.items.map((item) => (item.key === key ? { ...item, checked } : item)),
-    queue: [...snapshot.queue.filter((change) => change.key !== key), { key, checked, revision }],
+    items: snapshot.items.map((item) => (item.key === key ? { ...item, checked, revision } : item)),
+    queue: [...snapshot.queue.filter((change) => change.key !== key), { key, checked, revision, at }],
   };
 }
 /** @param {Snapshot} current @param {Change[]} sent @returns {Snapshot} */
@@ -105,6 +106,45 @@ export function acknowledgeOfflineChanges(current, sent) {
       (change) => !sent.some((done) => done.key === change.key && done.revision === change.revision),
     ),
   };
+}
+/** Shows checkoffs another phone made later, unless this item changed again here since it was sent. @param {Snapshot} current @param {Change[]} sent @param {{key:string,checked:boolean}[]} newer @returns {Snapshot} */
+export function applyNewerCheckoffs(current, sent, newer) {
+  const checks = new Map(newer.map((row) => [row.key, row.checked]));
+  const revisions = new Map(sent.map((change) => [change.key, change.revision]));
+  return {
+    ...current,
+    items: current.items.map((item) =>
+      checks.has(item.key) && (item.revision ?? 0) <= (revisions.get(item.key) ?? -1)
+        ? { ...item, checked: checks.get(item.key) ?? item.checked }
+        : item,
+    ),
+  };
+}
+/**
+ * How far this device's clock is behind the server's. A right clock always reads
+ * the server's time as between asking and hearing back, however slow the
+ * connection is, so only a time outside that window needs a correction.
+ * @param {number} asked @param {number} serverNow @param {number} heard
+ */
+export function clockError(asked, serverNow, heard) {
+  if (serverNow >= asked && serverNow <= heard) return 0;
+  return Math.round(serverNow - (asked + heard) / 2);
+}
+/**
+ * Puts changes on the server's clock, once: a change keeps its time when it is
+ * sent again. Each sync measures the clock afresh, so a new change also never
+ * gets an earlier time than those sent before it.
+ *
+ * All of them were made before the server was asked for its time, so none can be
+ * later than its answer. Changes saved before phones recorded a time get it.
+ * @param {Change[]} changes @param {number} behind @param {number} serverNow @param {number} [lastSentAt] @returns {Change[]}
+ */
+export function timeChanges(changes, behind, serverNow, lastSentAt = 0) {
+  return changes.map((change) =>
+    change.timed
+      ? change
+      : { ...change, at: Math.max(lastSentAt, Math.min((change.at ?? Infinity) + behind, serverNow)), timed: true },
+  );
 }
 /** @param {string} key @param {boolean} checked */
 export function checkOfflineItem(key, checked) {
@@ -118,15 +158,48 @@ export async function syncOfflineShopping() {
   const snapshot = readOfflineShopping();
   if (!snapshot) return;
   const identity = getOfflineIdentity();
+  const sent = snapshot.queue.slice(0, 300);
   syncing = true;
   try {
+    let behind = 0;
+    let serverNow = 0;
+    let clockKnown = true;
+    if (sent.some((change) => !change.timed)) {
+      const asked = Date.now();
+      const time = await fetch("/api/shop/offline", { cache: "no-store" });
+      const heard = Date.now();
+      if (time.ok) {
+        serverNow = (await time.json()).now;
+        behind = clockError(asked, serverNow, heard);
+      } else if (time.status >= 500) throw new Error("Could not sync. Your changes remain saved on this device.");
+      // Signed out or a changed account: the save below reports it.
+      else clockKnown = false;
+    }
+    // The account or the saved list can change while the clock is checked. Its
+    // revisions start again, so they would match changes that are not these.
+    const now = getOfflineIdentity();
+    if (now.ownerId !== identity.ownerId || now.epoch !== identity.epoch)
+      throw new Error("Account changed while syncing. Reopen your saved list.");
+    const latest = readOfflineShopping();
+    if (latest?.savedAt !== snapshot.savedAt) {
+      syncing = false;
+      return await syncOfflineShopping();
+    }
+    const timed = clockKnown ? timeChanges(sent, behind, serverNow, latest.lastSentAt) : sent;
+    // Kept before saving, because a save can succeed even if its reply is lost.
+    if (timed.length && clockKnown)
+      write({
+        ...latest,
+        queue: latest.queue.map((change) => timed.find((done) => done.revision === change.revision) ?? change),
+        lastSentAt: Math.max(latest.lastSentAt ?? 0, ...timed.map((change) => change.at ?? 0)),
+      });
     const response = await fetch("/api/shop/offline", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         ownerId: snapshot.ownerId,
         from: snapshot.from,
-        changes: snapshot.queue.slice(0, 300),
+        changes: timed,
       }),
       cache: "no-store",
     });
@@ -148,7 +221,8 @@ export async function syncOfflineShopping() {
       current.savedAt === snapshot.savedAt
     ) {
       const skipped = [...new Set([...(current.skipped ?? []), ...(result.skipped ?? [])])];
-      write({ ...acknowledgeOfflineChanges(current, snapshot.queue.slice(0, 300)), skipped });
+      const acknowledged = acknowledgeOfflineChanges(current, sent);
+      write({ ...applyNewerCheckoffs(acknowledged, sent, result.newer ?? []), skipped });
     }
   } finally {
     syncing = false;

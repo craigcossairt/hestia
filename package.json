@@ -16,7 +16,8 @@
     "test:db": "node --import ./scripts/register-source.mjs scripts/test-kitchen-cycle.mjs",
     "typecheck": "tsc --noEmit --incremental false",
     "check": "npm run typecheck && npm run lint && npm test",
-    "audit": "npm audit --audit-level=high"
+    "audit": "npm audit --audit-level=high",
+    "test:tear": "tear test tests/tear/offline-shopping.tear.ts --runs 200"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^3.0.139",
@@ -43,6 +44,7 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
+    "@anomaly/tear": "0.4.0",
     "@playwright/test": "^1.66.0",
     "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^24.19.2",
